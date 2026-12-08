@@ -1,7 +1,7 @@
 package com.droneplatform.kafka;
 
 import com.droneplatform.customer.CustomerEntity;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import io.smallrye.reactive.messaging.annotations.Broadcast;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;

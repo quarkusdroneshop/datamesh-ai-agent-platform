@@ -11,11 +11,12 @@
   <packaging>jar</packaging>
 
   <properties>
-    <quarkus.platform.version>3.12.0</quarkus.platform.version>
-    <!-- NOTE: このクラスターの共有 Tekton maven Task は JDK 17 イメージ (ubi9/openjdk-17)
-         のため 21 ではビルド不可。Quarkus 3.12 は Java 17 を完全サポートするため 17 に統一。 -->
-    <maven.compiler.source>17</maven.compiler.source>
-    <maven.compiler.target>17</maven.compiler.target>
+    <quarkus.platform.version>4.0.1</quarkus.platform.version>
+    <!-- NOTE: Quarkus 4 は Java 21 以上が必須。deployment/tekton/pipelines/business-api-pipeline.yaml が
+         使うクラスター共有の maven Task (openshift-pipelines) が JDK 17 イメージのままだと CI でビルドできない。
+         その場合は Task を JDK 21 イメージ (ubi10/openjdk-21 等) にするか、maven-no-settings21 相当の Task へ切り替えること。 -->
+    <maven.compiler.source>21</maven.compiler.source>
+    <maven.compiler.target>21</maven.compiler.target>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
   </properties>
 
@@ -69,7 +70,6 @@
     <dependency>
       <groupId>org.flywaydb</groupId>
       <artifactId>flyway-database-postgresql</artifactId>
-      <version>10.15.0</version>
     </dependency>
     <!-- Validation -->
     <dependency>
@@ -79,7 +79,7 @@
     <!-- Kafka -->
     <dependency>
       <groupId>io.quarkus</groupId>
-      <artifactId>quarkus-smallrye-reactive-messaging-kafka</artifactId>
+      <artifactId>quarkus-messaging-kafka</artifactId>
     </dependency>
     <!-- Keycloak OIDC -->
     <dependency>
@@ -114,7 +114,7 @@
     <!-- Test -->
     <dependency>
       <groupId>io.quarkus</groupId>
-      <artifactId>quarkus-junit5</artifactId>
+      <artifactId>quarkus-junit</artifactId>
       <scope>test</scope>
     </dependency>
     <!-- @RolesAllowed のエンドポイントを OIDC 無しでテストするために必要 -->
