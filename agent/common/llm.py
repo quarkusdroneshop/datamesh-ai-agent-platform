@@ -25,6 +25,23 @@ MAX_TOKENS_LEVELS = {
 DEFAULT_MAX_TOKENS_LEVEL = "low"
 
 
+def _is_deepseek() -> bool:
+    return "deepseek" in os.environ.get("VLLM_BASE_URL", "").lower()
+
+
+def _extra_body(enable_thinking: bool) -> dict:
+    if _is_deepseek():
+        # DeepSeek API: chat_template_kwargs / repetition_penalty は非対応。
+        # thinking は {"type": ...} で切り替える。ツール呼び出し時は過去ターンの
+        # reasoning_content を返さないと 400 になる (langchain-openai は保持しない)
+        # ため、既定はOFF。
+        return {"thinking": {"type": "enabled" if enable_thinking else "disabled"}}
+    return {
+        "chat_template_kwargs": {"enable_thinking": enable_thinking},
+        "repetition_penalty": 1.1,
+    }
+
+
 def get_llm(
     model: str | None = None,
     temperature: float = 0,
@@ -52,10 +69,7 @@ def get_llm(
         # temperature=0 (greedy) はrepetition_penalty無しだと同じフレーズを
         # 繰り返す暴走生成に陥ることがあり(実際に26万文字超の出力を観測)、
         # 応答時間の悪化と空応答フォールバックの一因になっていたため抑制する。
-        extra_body={
-            "chat_template_kwargs": {"enable_thinking": enable_thinking},
-            "repetition_penalty": 1.1,
-        },
+        extra_body=_extra_body(enable_thinking),
     )
 
 

@@ -51,6 +51,16 @@ spec:
               serving.kserve.io/inferenceservice: qwen3-8b
       ports:
         - port: 8080
+    # 素の Deployment で動かす vLLM (quarkusdroneshop-ansible/openshift/vllm-qwen3-32b.yaml)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ai-model-serving
+          podSelector:
+            matchLabels:
+              app: vllm-qwen3-32b
+      ports:
+        - port: 8000
     # Ollama (フォールバック用、要否は要検討)
     - to:
         - podSelector:

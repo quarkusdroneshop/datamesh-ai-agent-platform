@@ -7,9 +7,14 @@ COPY mcp-server/requirements.txt mcp-server/requirements.txt
 COPY tools/requirements.txt      tools/requirements.txt
 # /root 配下は OpenShift の任意 UID 実行だと辿れないため /app 配下にインストールする
 ENV PYTHONUSERBASE=/app/.local
-RUN pip install --no-cache-dir --user \
+# NOTE: tools/requirements.txt は pydantic==1.10.17 / openmetadata-ingestion==1.3.0 を固定しているが、
+# mcp==1.9.4 は pydantic v2 を要求し衝突する。mcp-server では両者を除外し、
+# pydantic v2 対応の openmetadata-ingestion 1.5.0 を使う。
+RUN grep -v -E '^(pydantic|openmetadata-ingestion)==' tools/requirements.txt > /tmp/tools-requirements.txt && \
+    pip install --no-cache-dir --user \
     -r mcp-server/requirements.txt \
-    -r tools/requirements.txt
+    -r /tmp/tools-requirements.txt \
+    "pydantic>=2.10,<2.12" "psycopg[binary]==3.2.1" openmetadata-ingestion==1.5.0
 
 # ===== Runtime stage =====
 FROM python:3.11-slim
