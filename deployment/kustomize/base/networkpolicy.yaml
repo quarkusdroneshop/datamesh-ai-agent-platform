@@ -114,21 +114,21 @@ spec:
         # 旧ELBがDNSごと削除されており "Name or service not known" で失敗する原因
         # だった)。bootstrap + broker0/1/2 それぞれの新ELB(2AZ)を許可する。
         - ipBlock:
-            cidr: 18.188.68.161/32  # external-shop-cluster-kafka-bsite advertised ELB (bootstrap AZ1、sandbox2372)
+            cidr: 18.188.224.151/32  # external-shop-cluster-kafka-bsite advertised ELB (bootstrap AZ1、sandbox3489)
         - ipBlock:
-            cidr: 3.138.180.52/32   # external-shop-cluster-kafka-bsite advertised ELB (bootstrap AZ2、sandbox2372)
+            cidr: 3.140.179.54/32  # external-shop-cluster-kafka-bsite advertised ELB (bootstrap AZ2、sandbox3489)
         - ipBlock:
-            cidr: 18.218.123.10/32  # external-shop-cluster-kafka-bsite advertised ELB (broker0 AZ1、sandbox2372)
+            cidr: 18.220.35.137/32  # external-shop-cluster-kafka-bsite advertised ELB (broker0 AZ1、sandbox3489)
         - ipBlock:
-            cidr: 3.12.4.65/32      # external-shop-cluster-kafka-bsite advertised ELB (broker0 AZ2、sandbox2372)
+            cidr: 3.133.205.126/32  # external-shop-cluster-kafka-bsite advertised ELB (broker0 AZ2、sandbox3489)
         - ipBlock:
-            cidr: 18.190.114.248/32  # external-shop-cluster-kafka-bsite advertised ELB (broker1 AZ1、sandbox2372)
+            cidr: 18.190.121.246/32  # external-shop-cluster-kafka-bsite advertised ELB (broker1 AZ1、sandbox3489)
         - ipBlock:
-            cidr: 18.117.2.24/32    # external-shop-cluster-kafka-bsite advertised ELB (broker1 AZ2、sandbox2372)
+            cidr: 3.132.162.17/32  # external-shop-cluster-kafka-bsite advertised ELB (broker1 AZ2、sandbox3489)
         - ipBlock:
-            cidr: 18.221.149.117/32  # external-shop-cluster-kafka-bsite advertised ELB (broker2 AZ1、sandbox2372)
+            cidr: 18.220.32.92/32  # external-shop-cluster-kafka-bsite advertised ELB (broker2 AZ1、sandbox3489)
         - ipBlock:
-            cidr: 3.134.255.174/32  # external-shop-cluster-kafka-bsite advertised ELB (broker2 AZ2、sandbox2372)
+            cidr: 3.142.34.148/32  # external-shop-cluster-kafka-bsite advertised ELB (broker2 AZ2、sandbox3489)
         - ipBlock:
             cidr: 13.59.243.104/32  # external-shop-cluster-kafka-csite advertised ELB (bootstrap AZ1、sandbox850)
         - ipBlock:

@@ -28,7 +28,7 @@ spec:
       description: 更新コミットのハッシュ
   steps:
     - name: update-image
-      image: registry.redhat.io/openshift4/ose-cli:latest
+      image: registry.redhat.io/openshift4/ose-cli:v4.15
       workingDir: $(workspaces.source.path)
       script: |
         #!/bin/bash
