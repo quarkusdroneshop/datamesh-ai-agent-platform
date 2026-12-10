@@ -23,6 +23,7 @@ spec:
       - CreateNamespace=true
       - ApplyOutOfSyncOnly=true
       - ServerSideApply=true
+      - RespectIgnoreDifferences=true
     retry:
       limit: 3
       backoff:
@@ -39,3 +40,8 @@ spec:
       name: business-api-config
       jsonPointers:
         - /data/keycloak-url
+    # PVC は作成後に変更できない。StorageClass は未指定のままクラスターの既定 (gp3-csi) が入るため、差分にしない。
+    - kind: PersistentVolumeClaim
+      name: postgresql-pvc
+      jsonPointers:
+        - /spec/storageClassName
