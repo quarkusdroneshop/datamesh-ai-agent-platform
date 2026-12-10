@@ -58,10 +58,37 @@ def snapshot_site(site: str) -> dict | None:
     }
 
 
+_RETRYABLE = (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.RemoteProtocolError)
+
+
+def _retry(fn, what: str):
+    """Console が入れ替え中 (停止は通常 1〜2 分) のときだけ、待って再試行する。
+    接続エラーと 502/503/504 が対象。それ以外 (401, 4xx など) は、すぐ失敗にする。
+    待つ上限は WATCHER_RETRY_SECONDS (既定 180 秒)。CronJob は backoffLimit: 0 なので、ここで吸収する。"""
+    deadline = time.time() + float(os.getenv("WATCHER_RETRY_SECONDS", "180"))
+    delay = 5.0
+    while True:
+        try:
+            return fn()
+        except _RETRYABLE as e:
+            err: Exception = e
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code not in (502, 503, 504):
+                raise
+            err = e
+        if time.time() + delay > deadline:
+            raise err
+        log(f"{what}: Console に接続できません ({str(err)[:60]})。{int(delay)} 秒後に再試行します")
+        time.sleep(delay)
+        delay = min(delay * 2, 40)
+
+
 def post(path: str, body: dict) -> dict:
-    r = httpx.post(CONSOLE + path, json=body, headers={"X-Console-Token": TOKEN}, timeout=20)
-    r.raise_for_status()
-    return r.json()
+    def once() -> dict:
+        r = httpx.post(CONSOLE + path, json=body, headers={"X-Console-Token": TOKEN}, timeout=20)
+        r.raise_for_status()
+        return r.json()
+    return _retry(once, path)
 
 
 # ---------------- GPU / LLM (必要なときだけ) ----------------
@@ -343,7 +370,11 @@ ORCHESTRATOR = os.getenv("ORCHESTRATOR_URL", "http://ai-agent-orchestrator.ai-ag
 def open_proposal_titles() -> list[str]:
     """Console の承認待ち(open)の提案タイトル。取得できなければ空。"""
     try:
-        r = httpx.get(CONSOLE + "/api/proposals", headers={"X-Console-Token": TOKEN}, timeout=20).json()
+        def once() -> dict:
+            resp = httpx.get(CONSOLE + "/api/proposals", headers={"X-Console-Token": TOKEN}, timeout=20)
+            resp.raise_for_status()
+            return resp.json()
+        r = _retry(once, "/api/proposals")
         return [p["title"] for p in r.get("proposals", []) if p.get("status") == "open"]
     except Exception as e:  # noqa: BLE001
         log(f"提案の取得に失敗: {e}")
