@@ -7,6 +7,8 @@ from langgraph.graph import END, StateGraph
 
 from agent.common.llm import get_llm, sum_tokens
 from agent.common.state import AgentState
+from agent.orchestrator import policy
+from agent.orchestrator.audit import audit
 from agent.orchestrator.router import classify_intent_detailed, route_to_agent
 from agent.registration_agent.agent import REGISTRATION_TOOLS
 from agent.registration_agent.agent import SYSTEM_PROMPT as REGISTRATION_SYSTEM_PROMPT
@@ -637,7 +639,16 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
                             _TOOL_STATUS_LABELS.get(tc["name"], f"{tc['name']} を実行しています...")
                         )
                     tool_args = _normalize_site_query(tc["name"], tc["args"], latest_human_text)
-                    result = tool_fn.invoke(tool_args)
+                    _dec = policy.authorize(tc["name"]) if policy.mode() != "off" else policy.Decision()
+                    if not _dec.allowed:
+                        audit("tool_authz", (policy.actor_var.get() or ("unknown", ()))[0],
+                              "denied" if policy.mode() == "enforce" else "flagged",
+                              tool=tc["name"], rule=_dec.rule, mode=policy.mode())
+                    if not _dec.allowed and policy.mode() == "enforce":
+                        # 例外は投げない (CLAUDE.md: ツールのエラーは dict で返す)。モデルには、権限が無いと伝える
+                        result = {"error": _dec.reason, "success": False, "denied": True}
+                    else:
+                        result = tool_fn.invoke(tool_args)
                     if tc["name"] == "create_kafka_topic":
                         if result.get("success"):
                             topics_awaiting_metadata_registration.add(

@@ -20,6 +20,7 @@ load_dotenv()
 from agent.common.llm import DEFAULT_MAX_TOKENS_LEVEL, MAX_TOKENS_LEVELS
 from agent.orchestrator import guardrails
 from agent.orchestrator.audit import AuditToolCallback, audit, client_ip, describe_text, load_from_file as audit_load, recent as audit_recent
+from agent.orchestrator import limits, policy, telemetry
 from agent.orchestrator.graph import _status_queue_var, create_graph
 from agent.orchestrator.notifications import (
     get_bridge as get_notification_bridge,
@@ -58,6 +59,9 @@ _checkpointer_stack = ExitStack()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _graph
+    log.info("telemetry", enabled=telemetry.init())
+    log.info("tool_policy_loaded", saved=_load_saved_policy())
+    log.info("limits_loaded", saved=_load_saved_limits())
     log.info("audit_restored", entries=audit_load())    # AUDIT_LOG_FILE があれば直近分を読み戻す
     log.info("initializing_graph")
 
@@ -223,6 +227,17 @@ def audit_log(request: Request, limit: int = 100, actor: str = "", event: str = 
     return {"items": audit_recent(limit, actor, event, outcome)}
 
 
+@app.get("/api/v1/metrics")
+def metrics_text(request: Request):
+    """監査イベントの件数 (Prometheus 形式)。admin のみ。"""
+    from fastapi.responses import PlainTextResponse
+    require_user(request, _APPROVER_ROLES)
+    txt = telemetry.prometheus_text()
+    if txt is None:
+        raise HTTPException(503, "メトリクスは無効です (opentelemetry-exporter-prometheus が未導入、または TELEMETRY=off)")
+    return PlainTextResponse(txt, media_type="text/plain; version=0.0.4")
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -273,6 +288,7 @@ def _invoke_graph(req: ChatRequest, thread_id: str, config: dict, status_q: queu
     # run_in_executor の同一ワーカースレッド内で最後まで実行されるため、
     # スレッドをまたがず伝播できる)。
     _status_queue_var.set(status_q)
+    policy.set_actor(req.user_id, req.user_roles)
     max_tokens_levels = _current_max_tokens_levels()
     max_tokens = max_tokens_levels.get(req.max_tokens_level, max_tokens_levels[DEFAULT_MAX_TOKENS_LEVEL])
     for chunk in _graph.stream(
@@ -342,7 +358,23 @@ async def chat(req: ChatRequest, request: Request):
             yield f"data: {json.dumps({'error': gv.reason, 'thread_id': thread_id, 'guardrail': True})}\n\n"
         return StreamingResponse(_blocked(), media_type="text/event-stream")
 
+    lv = limits.acquire(req.user_id, req.user_roles)
+    if lv.code:   # 上限を超えた (enforce: 拒否 / monitor: 通すが記録)
+        audit("rate_limited", req.user_id, "blocked" if not lv.allowed else "flagged", thread_id=thread_id,
+              limit=lv.code, ip=client_ip(request), mode=limits.mode())
+    if not lv.allowed:
+        async def _limited():
+            yield f"data: {json.dumps({'error': lv.reason, 'thread_id': thread_id, 'rate_limited': True, 'retry_after': lv.retry_after})}\n\n"
+        return StreamingResponse(_limited(), media_type="text/event-stream", headers={"Retry-After": str(lv.retry_after)})
+
     async def event_generator():
+        try:
+            async for chunk in _event_generator_inner():
+                yield chunk
+        finally:
+            limits.release(req.user_id)
+
+    async def _event_generator_inner():
         loop = asyncio.get_event_loop()
         status_q: queue.Queue = queue.Queue()
         future = loop.run_in_executor(None, _invoke_graph, req, thread_id, config, status_q)
@@ -399,6 +431,7 @@ async def chat(req: ChatRequest, request: Request):
                 audit("guardrail_output", req.user_id, "redacted" if guardrails.mode() == "enforce" else "flagged",
                       thread_id=thread_id, findings=ov.findings, mode=guardrails.mode())
 
+        limits.add_tokens(req.user_id, int(result.get("token_usage", 0) or 0))
         audit("chat_response", req.user_id, "ok", thread_id=thread_id, intent=result.get("intent", "unknown"),
               agent=result.get("active_agent", ""), requires_approval=result.get("requires_approval", False),
               approval_action=result.get("approval_action", ""), tokens=result.get("token_usage", 0),
@@ -434,6 +467,8 @@ def approve(req: ApprovalRequest, request: Request):
     config = {"configurable": {"thread_id": req.thread_id},
               "callbacks": [AuditToolCallback(actor, req.thread_id)]}
     log.info("approval_received", thread_id=req.thread_id, user=actor)
+    _cl = _verified_claims(request) or {}
+    policy.set_actor(actor, _cl.get("realm_access", {}).get("roles", []))
 
     try:
         result = _graph.invoke(None, config=config)
@@ -675,6 +710,148 @@ def update_scheduled_task_settings(req: ScheduledTaskSettings, request: Request)
     )
 
 
+_POLICY_KEY = "tool_policy"
+_LIMITS_KEY = "limits_config"
+
+
+def _load_saved_policy() -> bool:
+    """設定画面で保存したポリシーがあれば、読み込む (壊れていれば、既定に戻す)。"""
+    try:
+        store = get_settings_store()
+        raw = store.get(_POLICY_KEY) if store else None
+        if raw:
+            policy.set_override(policy.validate(json.loads(raw)))
+            return True
+    except Exception as e:  # noqa: BLE001
+        log.warning("tool_policy_load_failed", error=str(e)[:120])
+    policy.set_override(None)
+    return False
+
+
+def _known_tools() -> list[str]:
+    from agent.orchestrator.graph import _SUBAGENT_CONFIGS
+    names = {t.name for tools, _ in _SUBAGENT_CONFIGS.values() for t in tools}
+    p = policy.load_policy()
+    for key in ("admin_only", "deny"):
+        names.update(x for x in p.get(key, []) if "*" not in x and "?" not in x)
+    names.update(k for k in (p.get("allow_roles") or {}) if "*" not in k and "?" not in k)
+    return sorted(names)
+
+
+def _policy_view() -> dict:
+    p = policy.load_policy()
+    tools = []
+    for n in _known_tools():
+        rule, roles = policy.rule_of(n, p)
+        tools.append({"name": n, "rule": rule, "roles": roles})
+    return {"mode": policy.mode(), "tools": tools, "saved": policy._override is not None}
+
+
+def _load_saved_limits() -> bool:
+    try:
+        store = get_settings_store()
+        raw = store.get(_LIMITS_KEY) if store else None
+        if raw:
+            limits.set_override(limits.validate(json.loads(raw)))
+            return True
+    except Exception as e:  # noqa: BLE001
+        log.warning("limits_load_failed", error=str(e)[:120])
+    limits.set_override(None)
+    return False
+
+
+class LimitsSettings(BaseModel):
+    mode: str | None = None
+    req_per_min: int | None = None
+    concurrent: int | None = None
+    tokens_per_day: int | None = None
+    admin_exempt: bool | None = None
+    reset: bool = False
+
+
+@app.get("/api/v1/settings/limits")
+def get_limits_settings(request: Request):
+    """レート・コスト制限の現在値。admin のみ。"""
+    require_user(request, _APPROVER_ROLES)
+    return limits.current()
+
+
+@app.put("/api/v1/settings/limits")
+def update_limits_settings(req: LimitsSettings, request: Request):
+    actor = require_user(request, _APPROVER_ROLES)
+    store = get_settings_store()
+    before = limits.current()
+    try:
+        if req.reset:
+            if store:
+                store.set(_LIMITS_KEY, "")
+            limits.set_override(None)
+        else:
+            merged = {k: v for k, v in before.items() if k != "saved"}
+            merged.update(req.dict(exclude_none=True, exclude={"reset"}))
+            new = limits.validate(merged)
+            if store:
+                store.set(_LIMITS_KEY, json.dumps(new))
+            limits.set_override(new)
+    except ValueError as e:
+        audit("settings_update", actor, "error", target="limits", error=str(e), ip=client_ip(request))
+        raise HTTPException(400, str(e))
+    after = limits.current()
+    audit("settings_update", actor, "ok", target="limits", ip=client_ip(request),
+          changed={k: {"from": before[k], "to": after[k]} for k in after if k != "saved" and before[k] != after[k]})
+    if store is None:
+        after["warning"] = "DB が無いため、再起動すると元に戻ります"
+    return after
+
+
+class ToolRule(BaseModel):
+    rule: str = "all"
+    roles: list[str] = []
+
+
+class PolicySettings(BaseModel):
+    mode: str | None = None
+    tools: dict[str, ToolRule] | None = None
+    reset: bool = False
+
+
+@app.get("/api/v1/settings/policy")
+def get_policy_settings(request: Request):
+    """ツール実行の認可ポリシー (どのツールを、だれが実行できるか)。admin のみ。"""
+    require_user(request, _APPROVER_ROLES)
+    return _policy_view()
+
+
+@app.put("/api/v1/settings/policy")
+def update_policy_settings(req: PolicySettings, request: Request):
+    actor = require_user(request, _APPROVER_ROLES)
+    store = get_settings_store()
+    before = _policy_view()
+    try:
+        if req.reset:
+            if store:
+                store.set(_POLICY_KEY, "")
+            policy.set_override(None)
+        else:
+            tools = {k: {"rule": v.rule, "roles": v.roles} for k, v in (req.tools or {}).items()} if req.tools is not None \
+                else {t["name"]: {"rule": t["rule"], "roles": t["roles"]} for t in before["tools"]}
+            new = policy.from_tools(tools, req.mode or policy.mode())
+            if store:
+                store.set(_POLICY_KEY, json.dumps(new, ensure_ascii=False))
+            policy.set_override(new)
+    except ValueError as e:
+        audit("settings_update", actor, "error", target="policy", error=str(e), ip=client_ip(request))
+        raise HTTPException(400, str(e))
+    after = _policy_view()
+    changed = {t["name"]: {"from": b["rule"], "to": t["rule"]}
+               for t, b in zip(after["tools"], before["tools"]) if (t["rule"], t["roles"]) != (b["rule"], b["roles"])} \
+        if [t["name"] for t in after["tools"]] == [t["name"] for t in before["tools"]] else {"*": "reset or tool list changed"}
+    audit("settings_update", actor, "ok", target="policy", mode=after["mode"], changed=changed, ip=client_ip(request))
+    if store is None:
+        after["warning"] = "DB が無いため、再起動すると元に戻ります"
+    return after
+
+
 class MaxTokensSettings(BaseModel):
     low: int | None = None
     medium: int | None = None
@@ -758,12 +935,21 @@ async def websocket_chat(ws: WebSocket):
             if gv.blocked:
                 await ws.send_json({"error": gv.reason, "thread_id": thread_id, "guardrail": True})
                 continue
+            lv = limits.acquire(user, roles)
+            if lv.code:
+                audit("rate_limited", user, "blocked" if not lv.allowed else "flagged", thread_id=thread_id,
+                      limit=lv.code, mode=limits.mode(), via="websocket")
+            if not lv.allowed:
+                await ws.send_json({"error": lv.reason, "thread_id": thread_id, "rate_limited": True,
+                                    "retry_after": lv.retry_after})
+                continue
             config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 15,
                       "callbacks": [AuditToolCallback(user, thread_id, list(roles))]}
             audit("chat_request", user, "ok", thread_id=thread_id, roles=list(roles),
                   message=describe_text(message), via="websocket")
 
             try:
+                policy.set_actor(user, roles)
                 result = _graph.invoke(
                     {
                         "messages": [HumanMessage(content=message)],
@@ -780,6 +966,7 @@ async def websocket_chat(ws: WebSocket):
                     if ov.findings:
                         audit("guardrail_output", user, "redacted" if guardrails.mode() == "enforce" else "flagged",
                               thread_id=thread_id, findings=ov.findings, mode=guardrails.mode(), via="websocket")
+                limits.add_tokens(user, int(result.get("token_usage", 0) or 0))
                 audit("chat_response", user, "ok", thread_id=thread_id, intent=result.get("intent", "unknown"),
                       requires_approval=result.get("requires_approval", False), via="websocket")
                 await ws.send_json({
@@ -791,6 +978,8 @@ async def websocket_chat(ws: WebSocket):
             except Exception as e:
                 audit("chat_response", user, "error", thread_id=thread_id, error=str(e), via="websocket")
                 await ws.send_json({"error": str(e), "thread_id": thread_id})
+            finally:
+                limits.release(user)
 
     except WebSocketDisconnect:
         log.info("websocket_disconnected", thread_id=thread_id)

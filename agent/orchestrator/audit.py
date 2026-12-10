@@ -147,6 +147,11 @@ def audit(event: str, actor: str = "", outcome: str = "ok", **fields: Any) -> No
         with _LOCK:
             _BUFFER.append(rec)
         _logger.info(line)
+        try:
+            from agent.orchestrator import telemetry
+            telemetry.count(event, outcome)
+        except Exception:  # noqa: BLE001
+            pass
         path = os.getenv("AUDIT_LOG_FILE", "")
         if path:
             with _LOCK:
