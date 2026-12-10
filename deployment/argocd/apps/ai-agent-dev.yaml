@@ -18,7 +18,9 @@ spec:
     server: https://kubernetes.default.svc
     namespace: ai-agent-platform
   syncPolicy:
-    # 最初は手動同期。差分が 0 になったことを確認してから automated (prune/selfHeal) を有効にする。
+    automated:
+      prune: true
+      selfHeal: true     # Git の状態からの手動変更を自動修正。変更は Git 経由で行う
     syncOptions:
       - CreateNamespace=true
       - ApplyOutOfSyncOnly=true
