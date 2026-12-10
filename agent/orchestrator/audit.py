@@ -6,6 +6,8 @@
     1. 標準出力 (ロガー名 "audit"、先頭が `AUDIT {...}`)。クラスターのログ基盤が収集する。
     2. メモリ上のリングバッファ (直近 AUDIT_BUFFER_SIZE 件)。`GET /api/v1/audit` (admin) で読む。再起動で消える。
     3. AUDIT_LOG_FILE があれば、そのファイルに JSON Lines で追記する (PVC を付けたときの永続化用)。
+       AUDIT_LOG_MAX_BYTES (既定 20MiB) を超えたら `.1` `.2` … に回転し、AUDIT_LOG_BACKUPS (既定 5) 世代だけ残す。
+       起動時に、ファイルの末尾から直近分をバッファに読み戻すので、再起動しても `GET /api/v1/audit` で見える。
 - 記録しないもの: Authorization ヘッダー、トークン、パスワードなどの秘密情報。
   利用者のメッセージ本文は、長さ・SHA-256 の先頭・先頭の一部 (AUDIT_PROMPT_PREVIEW 文字。0 で無効) だけを残す。
 - 監査の失敗で、本来の処理を止めない (すべて握りつぶす)。
@@ -88,6 +90,48 @@ def client_ip(request: Any) -> str:
         return ""
 
 
+def _rotate_if_needed(path: str) -> None:
+    """サイズを超えたら path -> path.1 -> path.2 … と回転する。呼び出し側が _LOCK を持つこと。"""
+    try:
+        if os.path.getsize(path) < int(os.getenv("AUDIT_LOG_MAX_BYTES", str(20 * 1024 * 1024))):
+            return
+    except OSError:
+        return
+    keep = int(os.getenv("AUDIT_LOG_BACKUPS", "5"))
+    for i in range(keep - 1, 0, -1):
+        src, dst = f"{path}.{i}", f"{path}.{i + 1}"
+        if os.path.exists(src):
+            os.replace(src, dst)
+    os.replace(path, f"{path}.1")
+
+
+def load_from_file(path: str | None = None, limit: int | None = None) -> int:
+    """ファイルの末尾から直近分をバッファに読み戻す。読み込んだ件数を返す。壊れた行は飛ばす。"""
+    path = path or os.getenv("AUDIT_LOG_FILE", "")
+    if not path:
+        return 0
+    limit = limit or _BUFFER.maxlen or 2000
+    lines: list[str] = []
+    try:
+        for f in (f"{path}.1", path):          # 古い方から
+            if os.path.exists(f):
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    lines.extend(fh.readlines()[-limit:])
+        n = 0
+        with _LOCK:
+            for ln in lines[-limit:]:
+                try:
+                    rec = json.loads(ln)
+                    if isinstance(rec, dict) and "event" in rec:
+                        _BUFFER.append(rec)
+                        n += 1
+                except ValueError:
+                    continue
+        return n
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def audit(event: str, actor: str = "", outcome: str = "ok", **fields: Any) -> None:
     """監査イベントを 1 件記録する。outcome は ok / denied / error など。"""
     try:
@@ -105,8 +149,10 @@ def audit(event: str, actor: str = "", outcome: str = "ok", **fields: Any) -> No
         _logger.info(line)
         path = os.getenv("AUDIT_LOG_FILE", "")
         if path:
-            with _LOCK, open(path, "a", encoding="utf-8") as f:
-                f.write(line + "\n")
+            with _LOCK:
+                _rotate_if_needed(path)
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
     except Exception:  # noqa: BLE001
         pass
 

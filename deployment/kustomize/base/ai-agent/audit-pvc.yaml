@@ -1,0 +1,9 @@
+# 監査ログの保存先。回転するので、小さくてよい (1 世代 20MiB x 6 世代 = 約 120MiB)。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ai-agent-audit
+  namespace: ai-agent-platform
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}

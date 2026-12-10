@@ -18,7 +18,8 @@ from pydantic import BaseModel
 load_dotenv()
 
 from agent.common.llm import DEFAULT_MAX_TOKENS_LEVEL, MAX_TOKENS_LEVELS
-from agent.orchestrator.audit import AuditToolCallback, audit, client_ip, describe_text, recent as audit_recent
+from agent.orchestrator import guardrails
+from agent.orchestrator.audit import AuditToolCallback, audit, client_ip, describe_text, load_from_file as audit_load, recent as audit_recent
 from agent.orchestrator.graph import _status_queue_var, create_graph
 from agent.orchestrator.notifications import (
     get_bridge as get_notification_bridge,
@@ -57,6 +58,7 @@ _checkpointer_stack = ExitStack()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _graph
+    log.info("audit_restored", entries=audit_load())    # AUDIT_LOG_FILE があれば直近分を読み戻す
     log.info("initializing_graph")
 
     checkpointer = None
@@ -331,6 +333,15 @@ async def chat(req: ChatRequest, request: Request):
           message=describe_text(req.message), level=req.max_tokens_level, thinking=req.enable_thinking,
           ip=client_ip(request))
 
+    gv = guardrails.check_input(req.message)
+    if gv.findings:
+        audit("guardrail_input", req.user_id, "blocked" if gv.blocked else "flagged", thread_id=thread_id,
+              findings=gv.findings, mode=guardrails.mode())
+    if gv.blocked:
+        async def _blocked():
+            yield f"data: {json.dumps({'error': gv.reason, 'thread_id': thread_id, 'guardrail': True})}\n\n"
+        return StreamingResponse(_blocked(), media_type="text/event-stream")
+
     async def event_generator():
         loop = asyncio.get_event_loop()
         status_q: queue.Queue = queue.Queue()
@@ -382,6 +393,11 @@ async def chat(req: ChatRequest, request: Request):
             return
         last_message = messages[-1]
         reply = last_message.content if hasattr(last_message, "content") else str(last_message)
+        if isinstance(reply, str):
+            reply, ov = guardrails.redact_output(reply)
+            if ov.findings:
+                audit("guardrail_output", req.user_id, "redacted" if guardrails.mode() == "enforce" else "flagged",
+                      thread_id=thread_id, findings=ov.findings, mode=guardrails.mode())
 
         audit("chat_response", req.user_id, "ok", thread_id=thread_id, intent=result.get("intent", "unknown"),
               agent=result.get("active_agent", ""), requires_approval=result.get("requires_approval", False),
@@ -735,6 +751,13 @@ async def websocket_chat(ws: WebSocket):
             if not message:
                 continue
 
+            gv = guardrails.check_input(message)
+            if gv.findings:
+                audit("guardrail_input", user, "blocked" if gv.blocked else "flagged", thread_id=thread_id,
+                      findings=gv.findings, mode=guardrails.mode(), via="websocket")
+            if gv.blocked:
+                await ws.send_json({"error": gv.reason, "thread_id": thread_id, "guardrail": True})
+                continue
             config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 15,
                       "callbacks": [AuditToolCallback(user, thread_id, list(roles))]}
             audit("chat_request", user, "ok", thread_id=thread_id, roles=list(roles),
@@ -751,11 +774,17 @@ async def websocket_chat(ws: WebSocket):
                     config=config,
                 )
                 last = result["messages"][-1]
+                _txt = last.content if hasattr(last, "content") else str(last)
+                if isinstance(_txt, str):
+                    _txt, ov = guardrails.redact_output(_txt)
+                    if ov.findings:
+                        audit("guardrail_output", user, "redacted" if guardrails.mode() == "enforce" else "flagged",
+                              thread_id=thread_id, findings=ov.findings, mode=guardrails.mode(), via="websocket")
                 audit("chat_response", user, "ok", thread_id=thread_id, intent=result.get("intent", "unknown"),
                       requires_approval=result.get("requires_approval", False), via="websocket")
                 await ws.send_json({
                     "thread_id": thread_id,
-                    "reply": last.content if hasattr(last, "content") else str(last),
+                    "reply": _txt,
                     "intent": result.get("intent", "unknown"),
                     "requires_approval": result.get("requires_approval", False),
                 })

@@ -72,3 +72,31 @@ def test_tool_callback_records_start_and_end():
     assert ev == [("create_kafka_topic", "start"), ("create_kafka_topic", "ok"),
                   ("delete_kafka_topic", "start"), ("delete_kafka_topic", "error")]
     assert A.recent(1)[0]["error"] == "boom"
+
+
+def test_rotation_keeps_limited_backups(monkeypatch, tmp_path):
+    f = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("AUDIT_LOG_FILE", str(f))
+    monkeypatch.setenv("AUDIT_LOG_MAX_BYTES", "400")
+    monkeypatch.setenv("AUDIT_LOG_BACKUPS", "2")
+    for i in range(40):
+        A.audit("chat_request", "u", "ok", n=i)
+    files = sorted(p.name for p in tmp_path.iterdir())
+    assert files == ["audit.jsonl", "audit.jsonl.1", "audit.jsonl.2"]      # 2 世代まで
+    assert all(p.stat().st_size < 1200 for p in tmp_path.iterdir())
+
+
+def test_restart_restores_recent_from_file(monkeypatch, tmp_path):
+    f = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("AUDIT_LOG_FILE", str(f))
+    for i in range(5):
+        A.audit("approval", "bob", "ok", n=i)
+    f.write_text(f.read_text() + "this is not json\n")                      # 壊れた行は飛ばす
+    A._BUFFER.clear()                                                       # 再起動を模擬
+    assert A.load_from_file() == 5
+    assert [r["n"] for r in A.recent(10)] == [4, 3, 2, 1, 0]
+
+
+def test_load_without_file_is_noop(monkeypatch):
+    monkeypatch.delenv("AUDIT_LOG_FILE", raising=False)
+    assert A.load_from_file() == 0

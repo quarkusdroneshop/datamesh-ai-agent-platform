@@ -52,6 +52,8 @@ spec:
             - {name: OIDC_ALLOWED_CLIENTS, value: chat-ui}
             - {name: APPROVER_ROLES, value: admin}
             - {name: AUTH_ENFORCE, value: "true"}
+            # 監査ログ (JSON Lines) の保存先。PVC ai-agent-audit に書き、再起動しても残す (サイズで回転する)。
+            - {name: AUDIT_LOG_FILE, value: /var/log/ai-agent-audit/audit.jsonl}
             # 大型モデル (vLLM) の API キー。Secret llm-api-key は aiagent.sh が作る (素の vLLM では "not-needed")。
             - name: VLLM_API_KEY
               valueFrom:
@@ -196,6 +198,8 @@ spec:
                   name: csite-k8s-view-token
                   key: token
                   optional: true
+          volumeMounts:
+            - {name: audit, mountPath: /var/log/ai-agent-audit}
           resources:
             requests:
               cpu: "500m"
@@ -221,6 +225,9 @@ spec:
               port: 8000
             initialDelaySeconds: 10
             periodSeconds: 5
+      volumes:
+        - name: audit
+          persistentVolumeClaim: {claimName: ai-agent-audit}
       terminationGracePeriodSeconds: 30
 ---
 apiVersion: v1

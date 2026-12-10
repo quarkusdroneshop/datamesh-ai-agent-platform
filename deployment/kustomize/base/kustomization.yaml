@@ -12,6 +12,7 @@ kind: Kustomization
 # ollama/deployment.yaml または qwen3-serving/deployment.yaml を resources に追加する。
 resources:
   - ai-agent/deployment.yaml
+  - ai-agent/audit-pvc.yaml
   - ai-agent/service.yaml
   - ai-agent/route.yaml
   - business-api/deployment.yaml
