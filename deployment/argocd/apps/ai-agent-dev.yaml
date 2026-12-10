@@ -34,3 +34,8 @@ spec:
       kind: Deployment
       jsonPointers:
         - /spec/replicas  # HPA が管理するレプリカ数は無視
+    # deploy.sh が既存 Keycloak の Service アドレスで設定する値。git では空にしてあるので、同期で消さない。
+    - kind: ConfigMap
+      name: business-api-config
+      jsonPointers:
+        - /data/keycloak-url
