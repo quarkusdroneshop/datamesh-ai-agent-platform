@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import queue
+import time
 import uuid
 from contextlib import ExitStack, asynccontextmanager
 
@@ -17,6 +18,7 @@ from pydantic import BaseModel
 load_dotenv()
 
 from agent.common.llm import DEFAULT_MAX_TOKENS_LEVEL, MAX_TOKENS_LEVELS
+from agent.orchestrator.audit import AuditToolCallback, audit, client_ip, describe_text, recent as audit_recent
 from agent.orchestrator.graph import _status_queue_var, create_graph
 from agent.orchestrator.notifications import (
     get_bridge as get_notification_bridge,
@@ -167,6 +169,8 @@ def require_user(request: Request, roles: set[str] | None = None) -> str:
     claims = _verified_claims(request)
     if claims is None:
         if enforce:
+            audit("auth_denied", "anonymous", "denied", reason="unauthenticated", status=401,
+                  method=request.method, path=request.url.path, ip=client_ip(request))
             raise HTTPException(status_code=401, detail="authentication required")
         log.warning("auth_not_enforced_unauthenticated", path=request.url.path)
         return "anonymous"
@@ -174,6 +178,8 @@ def require_user(request: Request, roles: set[str] | None = None) -> str:
     have = set(claims.get("realm_access", {}).get("roles", []))
     if roles and not (roles & have):
         if enforce:
+            audit("auth_denied", user, "denied", reason="insufficient_role", status=403, need=sorted(roles),
+                  method=request.method, path=request.url.path, ip=client_ip(request))
             raise HTTPException(status_code=403, detail="insufficient role")
         log.warning("auth_not_enforced_missing_role", user=user, need=sorted(roles), path=request.url.path)
     return user
@@ -204,6 +210,15 @@ def active_model():
     ConfigMap の固定値ではなく、いま有効な設定(LLM_CHAT_MODEL、無ければ VLLM_MODEL)を返す。"""
     return {"chat": os.getenv("LLM_CHAT_MODEL") or os.getenv("VLLM_MODEL", ""),
             "analysis": os.getenv("LLM_ANALYSIS_MODEL") or os.getenv("VLLM_DEPLOYMENT", "")}
+
+
+@app.get("/api/v1/audit")
+def audit_log(request: Request, limit: int = 100, actor: str = "", event: str = "", outcome: str = ""):
+    """直近の監査ログ (新しい順)。admin のみ。メモリ上の直近分なので、再起動で消える。
+    恒久的な記録は、標準出力の `AUDIT {...}` 行 (ログ基盤) または AUDIT_LOG_FILE を使う。"""
+    me = require_user(request, _APPROVER_ROLES)
+    audit("audit_read", me, "ok", filter={"actor": actor, "event": event, "outcome": outcome}, ip=client_ip(request))
+    return {"items": audit_recent(limit, actor, event, outcome)}
 
 
 @app.get("/health")
@@ -306,9 +321,15 @@ async def chat(req: ChatRequest, request: Request):
             "thread_id": thread_id,
         },
         "recursion_limit": 15,
+        # ツール呼び出しを監査する (サブエージェントのツールにも伝播する)
+        "callbacks": [AuditToolCallback(req.user_id, thread_id, list(req.user_roles))],
     }
 
     log.info("chat_request", thread_id=thread_id, user=req.user_id)
+    _t_chat = time.monotonic()
+    audit("chat_request", req.user_id, "ok", thread_id=thread_id, roles=list(req.user_roles),
+          message=describe_text(req.message), level=req.max_tokens_level, thinking=req.enable_thinking,
+          ip=client_ip(request))
 
     async def event_generator():
         loop = asyncio.get_event_loop()
@@ -347,16 +368,25 @@ async def chat(req: ChatRequest, request: Request):
             result = future.result()
         except Exception as e:
             log.error("chat_failed", error=str(e), thread_id=thread_id)
+            audit("chat_response", req.user_id, "error", thread_id=thread_id, error=str(e),
+                  ms=int((time.monotonic() - _t_chat) * 1000))
             yield f"data: {json.dumps({'error': f'エージェント実行エラー: {e}', 'thread_id': thread_id})}\n\n"
             return
 
         messages = result.get("messages") or []
         if not messages:
             log.error("chat_empty_result", thread_id=thread_id)
+            audit("chat_response", req.user_id, "error", thread_id=thread_id, error="empty result",
+                  ms=int((time.monotonic() - _t_chat) * 1000))
             yield f"data: {json.dumps({'error': 'エージェント実行エラー: 応答を生成できませんでした', 'thread_id': thread_id})}\n\n"
             return
         last_message = messages[-1]
         reply = last_message.content if hasattr(last_message, "content") else str(last_message)
+
+        audit("chat_response", req.user_id, "ok", thread_id=thread_id, intent=result.get("intent", "unknown"),
+              agent=result.get("active_agent", ""), requires_approval=result.get("requires_approval", False),
+              approval_action=result.get("approval_action", ""), tokens=result.get("token_usage", 0),
+              reply=describe_text(reply), ms=int((time.monotonic() - _t_chat) * 1000))
 
         history_store = get_history_store()
         if history_store and req.user_id:
@@ -380,10 +410,13 @@ async def chat(req: ChatRequest, request: Request):
 @app.post("/api/v1/approve")
 def approve(req: ApprovalRequest, request: Request):
     actor = require_user(request, _APPROVER_ROLES)
+    audit("approval", actor, "ok", thread_id=req.thread_id, decision="approve" if req.approved else "reject",
+          ip=client_ip(request))
     if not req.approved:
         return {"thread_id": req.thread_id, "status": "rejected"}
 
-    config = {"configurable": {"thread_id": req.thread_id}}
+    config = {"configurable": {"thread_id": req.thread_id},
+              "callbacks": [AuditToolCallback(actor, req.thread_id)]}
     log.info("approval_received", thread_id=req.thread_id, user=actor)
 
     try:
@@ -443,7 +476,10 @@ def scheduled_tasks_report(req: ScheduledTaskReport, request: Request):
     DATAMESH_CONSOLE_TOKEN と一致する X-Console-Token が必要。"""
     expected = os.getenv("DATAMESH_CONSOLE_TOKEN", "")
     if not expected or request.headers.get("X-Console-Token") != expected:
+        audit("auth_denied", "service", "denied", reason="bad_service_token", status=403,
+              method=request.method, path=request.url.path, ip=client_ip(request))
         raise HTTPException(status_code=403, detail="forbidden")
+    audit("scheduled_task_report", "service", "ok", task=req.task_name, fqn=req.fqn, status=req.status, ip=client_ip(request))
     status = req.status if req.status in ("ok", "changed", "error") else "ok"
     return get_scheduled_task_bridge().report(req.task_name, req.fqn, status, req.message[:1000])
 
@@ -531,6 +567,7 @@ def unregister_topic(req: dict, request: Request):
         raise HTTPException(status_code=400, detail="invalid request")
     res = _unregister_topic_everywhere(site, topic)
     log.warning("topic_unregistered", actor=actor, site=site, topic=topic, ok=res.get("ok"))
+    audit("topic_unregister", actor, "ok" if res.get("ok") else "error", site=site, topic=topic, ip=client_ip(request))
     _report_topic_registration(res, removed=True, actor=actor)
     return res
 
@@ -547,6 +584,7 @@ def register_topic(req: dict, request: Request):
         raise HTTPException(status_code=400, detail="invalid request")
     res = _register_topic_everywhere(site, topic)
     log.warning("topic_registered", actor=actor, site=site, topic=topic, ok=res.get("ok"))
+    audit("topic_register", actor, "ok" if res.get("ok") else "error", site=site, topic=topic, ip=client_ip(request))
     _report_topic_registration(res, actor=actor)
     return res
 
@@ -582,6 +620,8 @@ def decide_proposal(proposal_id: str, decision: str, request: Request):
     if request.headers.get("authorization"):
         fwd["Authorization"] = request.headers["authorization"]
     code, body = _console_call("POST", f"/api/proposals/{proposal_id}/{decision}", headers=fwd, json={})
+    audit("proposal_decision", actor, "ok" if code < 400 else "error", proposal_id=proposal_id, decision=decision,
+          status=code, error=(body.get("error") if code >= 400 else None), ip=client_ip(request))
     if code >= 400:
         raise HTTPException(status_code=code, detail=body.get("error", "error"))
     if not body.get("registration"):    # 登録を伴う承認は、登録側(topics/register)が履歴を残している
@@ -609,7 +649,8 @@ def get_scheduled_task_settings():
 
 @app.put("/api/v1/settings/scheduled-task")
 def update_scheduled_task_settings(req: ScheduledTaskSettings, request: Request):
-    require_user(request, _APPROVER_ROLES)
+    actor = require_user(request, _APPROVER_ROLES)
+    audit("settings_update", actor, "ok", target="scheduled-task", values=req.dict(), ip=client_ip(request))
     return get_scheduled_task_bridge().update_settings(
         enabled=req.enabled,
         interval_seconds=req.interval_seconds,
@@ -632,9 +673,10 @@ def get_max_tokens_settings():
 
 @app.put("/api/v1/settings/max-tokens")
 def update_max_tokens_settings(req: MaxTokensSettings, request: Request):
-    require_user(request, _APPROVER_ROLES)
+    actor = require_user(request, _APPROVER_ROLES)
     store = get_settings_store()
     updates = req.dict(exclude_none=True)   # pydantic v1 (requirements は 1.10.17)
+    audit("settings_update", actor, "ok", target="max-tokens", values=updates, ip=client_ip(request))
     if store:
         for level, value in updates.items():
             store.set(_MAX_TOKENS_SETTINGS_KEYS[level], str(value))
@@ -664,9 +706,27 @@ async def scheduled_tasks_stream(request: Request):
 
 @app.websocket("/ws/chat")
 async def websocket_chat(ws: WebSocket):
+    # 以前は認証なしで、本文の user_id / user_roles を信用していた (なりすまし・ロール詐称が可能)。
+    # /api/v1/chat と同じく、検証済みのトークン (Authorization ヘッダー、または ?token=) だけから本人を決める。
+    token = ws.query_params.get("token", "")
+    hdr = ws.headers.get("authorization", "") or (f"Bearer {token}" if token else "")
+
+    class _Req:  # _verified_claims は request.headers だけを使う
+        headers = {"authorization": hdr}
+
+    claims = _verified_claims(_Req())  # type: ignore[arg-type]
+    enforce = os.getenv("AUTH_ENFORCE", "false").lower() == "true"
+    if claims is None and enforce:
+        audit("auth_denied", "anonymous", "denied", reason="unauthenticated", status=401, method="WS",
+              path="/ws/chat", ip=(ws.client.host if ws.client else ""))
+        await ws.close(code=1008)
+        return
+    user = (claims.get("preferred_username") or claims.get("sub", "unknown")) if claims else "anonymous"
+    roles = claims.get("realm_access", {}).get("roles", []) if claims else ["viewer"]
     await ws.accept()
     thread_id = str(uuid.uuid4())
-    log.info("websocket_connected", thread_id=thread_id)
+    log.info("websocket_connected", thread_id=thread_id, user=user)
+    audit("websocket_connect", user, "ok", thread_id=thread_id, roles=roles)
 
     try:
         while True:
@@ -675,19 +735,24 @@ async def websocket_chat(ws: WebSocket):
             if not message:
                 continue
 
-            config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 15}
+            config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 15,
+                      "callbacks": [AuditToolCallback(user, thread_id, list(roles))]}
+            audit("chat_request", user, "ok", thread_id=thread_id, roles=list(roles),
+                  message=describe_text(message), via="websocket")
 
             try:
                 result = _graph.invoke(
                     {
                         "messages": [HumanMessage(content=message)],
                         "thread_id": thread_id,
-                        "user_id": data.get("user_id", "anonymous"),
-                        "user_roles": data.get("user_roles", ["viewer"]),
+                        "user_id": user,
+                        "user_roles": roles,
                     },
                     config=config,
                 )
                 last = result["messages"][-1]
+                audit("chat_response", user, "ok", thread_id=thread_id, intent=result.get("intent", "unknown"),
+                      requires_approval=result.get("requires_approval", False), via="websocket")
                 await ws.send_json({
                     "thread_id": thread_id,
                     "reply": last.content if hasattr(last, "content") else str(last),
@@ -695,6 +760,7 @@ async def websocket_chat(ws: WebSocket):
                     "requires_approval": result.get("requires_approval", False),
                 })
             except Exception as e:
+                audit("chat_response", user, "error", thread_id=thread_id, error=str(e), via="websocket")
                 await ws.send_json({"error": str(e), "thread_id": thread_id})
 
     except WebSocketDisconnect:
