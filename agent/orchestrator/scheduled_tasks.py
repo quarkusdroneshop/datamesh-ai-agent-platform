@@ -28,6 +28,9 @@ _DEFAULT_BACKOFF_FAILURE_THRESHOLD = 5
 _DEFAULT_BACKOFF_INTERVAL_SECONDS = 3600
 
 
+_BROKER_ERROR_COOLDOWN = 3600  # 同一の接続エラー通知を再送しない秒数
+
+
 class ScheduledTaskBridge:
     """OpenMetadataのデータ品質・スキーマ変更を定期チェックし、SSE購読者へ配信する。
 
@@ -176,6 +179,7 @@ class ScheduledTaskBridge:
         # 同じタイミングで大量の通知が並んでしまっていた。1サイクル分の
         # 結果をここに集約し、最後にまとめて1件だけ出す。
         discovered: list[dict] = []
+        connection_errors: dict[str, Exception] = {}
         for service_name, bootstrap in _SITE_BOOTSTRAP_SERVERS.items():
             failures = self._broker_failure_counts.get(service_name, 0)
             last_checked = self._broker_last_checked.get(service_name)
@@ -191,7 +195,8 @@ class ScheduledTaskBridge:
                 broker_topic_names = list_broker_topics(bootstrap)
             except Exception as e:
                 self._broker_failure_counts[service_name] = failures + 1
-                self._notify_broker_connection_error(service_name, e)
+                connection_errors[service_name] = e
+                log.error("scheduled_task_broker_check_failed", service_name=service_name, error=str(e))
                 continue
 
             self._broker_failure_counts[service_name] = 0
@@ -215,8 +220,54 @@ class ScheduledTaskBridge:
                     continue
                 discovered.append(self._register_discovered_topic(service_name, topic_name, fqn))
 
+        if connection_errors:
+            self._notify_broker_connection_errors(connection_errors)
         if discovered:
             self._emit_discovered_topics_summary(discovered)
+
+    @staticmethod
+    def _summarize_broker_error(error: Exception) -> str:
+        """Kafka CLI の WARN が大量に連なった出力から、最後の ERROR 行だけを
+        200文字以内で取り出す(同じ WARN が毎秒数十行出るため)。"""
+        text = str(error)
+        errors = [ln for ln in text.splitlines() if "ERROR" in ln]
+        if not errors:
+            marker = text.rfind("ERROR")
+            errors = [text[marker:]] if marker >= 0 else [text]
+        return errors[-1].strip()[:200]
+
+    def _notify_broker_connection_errors(self, errors: dict[str, Exception]) -> None:
+        """1サイクル分の接続エラーを1件にまとめて通知する。全サイトが同時に
+        失敗した場合は Skupper リンク断の可能性が高いのでその旨を示す。
+        同一内容は _BROKER_ERROR_COOLDOWN 秒間は再通知しない。"""
+        from agent.orchestrator.notifications import (
+            get_bridge as get_notification_bridge,
+        )
+        sites = sorted(errors)
+        detail = self._summarize_broker_error(errors[sites[0]])
+        if len(sites) == len(_SITE_BOOTSTRAP_SERVERS) and len(sites) > 1:
+            message = (
+                f"[定期チェック] 全サイト({', '.join(sites)})の実ブローカーに接続できません。"
+                f"Skupperリンク(DH↔A/B/C)の断または証明書不一致の可能性があります。"
+                f"`oc get link,listener -n <rhdh ns>` を確認してください。詳細: {detail}"
+            )
+        else:
+            message = f"[定期チェック] 実ブローカーへの接続に失敗しました ({', '.join(sites)}): {detail}"
+
+        now = time.monotonic()
+        last = getattr(self, "_last_broker_error_notified", None)
+        if last and last[0] == message and (now - last[1]) < _BROKER_ERROR_COOLDOWN:
+            return
+        self._last_broker_error_notified = (message, now)
+        try:
+            get_notification_bridge().push({
+                "pipeline": "kafka_broker_topic_scan",
+                "status": "ERROR",
+                "message": message,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+        except Exception as e:
+            log.error("scheduled_task_notify_error_failed", error=str(e))
 
     def _notify_broker_connection_error(self, service_name: str, error: Exception) -> None:
         """実ブローカーへの接続エラーは頻発しがち(Skupperリンク切断時など)で、
@@ -440,6 +491,12 @@ class ScheduledTaskBridge:
             "message": message,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
+
+    def report(self, task_name: str, fqn: str, status: str, message: str) -> dict:
+        """外部(datamesh-watcher CronJob 等)の実行結果を履歴パネルに追加する。"""
+        record = self._make_topic_record(fqn, status, message, task_name=task_name)
+        self._emit(record)
+        return record
 
     def _emit(self, record: dict) -> None:
         self._recent.append(record)

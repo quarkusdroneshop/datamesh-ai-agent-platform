@@ -27,10 +27,35 @@ spec:
             - name: http
               containerPort: 8000
           env:
+            # Datamesh Console (データメッシュのマップ) へのアプリ登録 (tools/datamesh)。
+            # token は datamesh-console.sh deploy が Secret ai-agent-console-token に配る。
+            - name: DATAMESH_CONSOLE_URL
+              value: http://datamesh-console.datamesh-console.svc.cluster.local:8080
+            - name: DATAMESH_CONSOLE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ai-agent-console-token
+                  key: token
+                  optional: true
             # NOTE: vLLM の URL/モデル名は ai-agent-vllm-config を使うこと
             # (aiagent.sh の deploy() が InferenceService の実際のアドレスから
             # 動的に生成する)。ai-agent-config 側の同名キーはポート番号を
             # 含まない誤った固定値のプレースホルダーであり、接続できない。
+            # 普段使い(Chat の応答・ツール呼び出し)は、常設の小型モデル (Gemma 4 E2B, llama.cpp / CPU) を使う。
+            # 未設定なら従来どおり下の VLLM_* (ConfigMap) に戻る。大型モデルは LLM_ANALYSIS_* で別指定できる。
+            - {name: LLM_CHAT_BASE_URL, value: "http://llama-gemma4-e2b.ai-model-serving.svc.cluster.local:8080/v1"}
+            - {name: LLM_CHAT_MODEL, value: gemma4-e2b}
+            - {name: LLM_CHAT_API_KEY, value: not-needed}     # llama.cpp は認証なし。値は形式上のもの
+            - {name: LLM_MAX_LEN, value: "16384"}     # llama.cpp の -c に合わせる
+            # 承認・登録・設定変更の API は、Keycloak (ai-agent レルム) の署名付きトークンと、ロール admin を必須にする。
+            - {name: OIDC_ISSUER, value: "https://sso.apps.ocp.7pfxz.sandbox213.opentlc.com/realms/ai-agent"}
+            - {name: OIDC_ALLOWED_CLIENTS, value: chat-ui}
+            - {name: APPROVER_ROLES, value: admin}
+            - {name: AUTH_ENFORCE, value: "true"}
+            # 大型モデル (vLLM) の API キー。Secret llm-api-key は aiagent.sh が作る (素の vLLM では "not-needed")。
+            - name: VLLM_API_KEY
+              valueFrom:
+                secretKeyRef: {name: llm-api-key, key: api-key, optional: true}
             - name: VLLM_BASE_URL
               valueFrom:
                 configMapKeyRef:

@@ -18,3 +18,4 @@ opentelemetry-instrumentation-fastapi==0.46b0
 # Prometheus metrics (FastAPI エンドポイント経由で公開)
 prometheus-client==0.20.0
 prometheus-fastapi-instrumentator==7.0.0
+PyJWT[crypto]==2.9.0

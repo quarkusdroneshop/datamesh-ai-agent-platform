@@ -153,7 +153,7 @@ mcp-server/
 └── Dockerfile
 ```
 
-デプロイ先は既存の business-api / chat-ui と同じ `ai-agent-platform` namespace
+デプロイ先は既存の business-api と同じ `ai-agent-platform` namespace
 (`deployment/kustomize/base/mcp-server/`)。Gateway 本体は別 namespace
 (`connectivitylink`) のため、HTTPRoute の backendRef はクロス namespace 参照になり、
 `mcp-httproute-referencegrant.yaml` の `ReferenceGrant` で許可している。
@@ -203,9 +203,6 @@ Ingress は `mcp-server-policy` (NetworkPolicy) で `connectivitylink` namespace
 ```bash
 # 開発環境起動
 ./scripts/dev.sh
-
-# chat-ui のみローカルで起動 (画面開発用、Keycloak認証は自動でスキップ)
-./scripts/chat-ui.sh
 
 # デプロイ
 ./scripts/deploy.sh
@@ -277,9 +274,6 @@ OpenMetadata             Quarkus API
 ```bash
 # Start the development environment
 ./scripts/dev.sh
-
-# Run chat-ui locally only (for UI development, Keycloak auth is skipped automatically)
-./scripts/chat-ui.sh
 
 # Deploy
 ./scripts/deploy.sh

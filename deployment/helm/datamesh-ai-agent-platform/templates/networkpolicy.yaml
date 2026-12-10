@@ -1,6 +1,6 @@
 {{- if .Values.networkPolicy.enabled }}
 ---
-# AI Agent: chat-ui / RHDH からの受信のみ許可
+# AI Agent: RHDH / Datamesh Console / watcher からの受信のみ許可
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -15,9 +15,6 @@ spec:
     - Egress
   ingress:
     - from:
-        - podSelector:
-            matchLabels:
-              app: chat-ui
         - podSelector:
             matchLabels:
               app: rhdh-backend

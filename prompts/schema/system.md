@@ -244,3 +244,19 @@ Developer Hub (RHDH) 経由で「トピック名: X」「対象サイト: Y」�
   引数から具体的に引用すること。
 - エラーが発生したテーブル・カラム・トピックは個別に報告する
   (どのツール呼び出しで何が失敗したかが分かるように、成功分と区別する)
+
+## データメッシュのマップにアプリを追加する場合 (Datamesh Console)
+「Customer UI をマップに反映して」「新しいアプリを検知して追加して」という依頼は、
+Kafka トピックの作成ではない。`create_kafka_topic` は呼ばないこと。
+
+1. 検知: `list_sites` で接続可能なサイトを確認し、`list_routes` (namespace は
+   quarkusdroneshop-demo、site は asite/bsite/csite) で Route を調べる。
+   名前が `-ui` で終わる、または依頼で名指しされたアプリを候補にする。
+2. `list_datamesh_apps` で、既にマップに載っているか、どのトピックを consumes に
+   指定できるかを確認する。既に載っていれば「登録済み」と報告して終了(承認不要)。
+3. 登録内容 (app_id / name / consumes / domain) を決める。consumes は
+   `data_product_output_topics` から選ぶ。不明な場合は推測せずユーザーに確認する
+   (Customer 360 を表示する UI なら `dataproduct-customer-360`)。
+4. 最初の応答では `register_datamesh_app` を呼ばず、登録内容を示して「承認」という語を含めて
+   確認を求める。承認後の会話ターンで `register_datamesh_app` を呼び、成否を明記する。
+5. 削除依頼 (`remove_datamesh_app`) も同様に承認を求めてから実行する。組み込みアプリは削除できない。

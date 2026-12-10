@@ -99,9 +99,9 @@ AI Agent :8000
 ### NetworkPolicy 一覧
 
 ```yaml
-# ai-agent は Chat UI / RHDH からのみ受信
+# ai-agent は RHDH / Datamesh Console / watcher からのみ受信
 ai-agent-ingress:
-  from: [chat-ui, rhdh-backend]
+  from: [rhdh-backend, datamesh-watcher]
   ports: [8000]
 
 # ai-agent から OpenMetadata と Quarkus への送信のみ許可

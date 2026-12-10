@@ -15,16 +15,23 @@ spec:
     - from:
         - podSelector:
             matchLabels:
-              app: chat-ui
+              app: rhdh-backend
         - podSelector:
             matchLabels:
-              app: rhdh-backend
+              app: datamesh-watcher
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: openshift-ingress
       ports:
         - port: 8000
   egress:
+    # Datamesh Console のアプリ登録 API (POST /api/apps)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: datamesh-console
+      ports:
+        - port: 8080
     # OpenMetadata は openmetadata namespace の既存インスタンスを共用する
     - to:
         - namespaceSelector:
@@ -61,6 +68,16 @@ spec:
               app: vllm-qwen3-32b
       ports:
         - port: 8000
+    # 常設の小型モデル (quarkusdroneshop-ansible/openshift/llama-gemma4-e2b.yaml, llama.cpp :8080)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ai-model-serving
+          podSelector:
+            matchLabels:
+              app: llama-gemma4-e2b
+      ports:
+        - port: 8080
     # Ollama (フォールバック用、要否は要検討)
     - to:
         - podSelector:
@@ -74,7 +91,7 @@ spec:
               app: postgresql
       ports:
         - port: 5432
-    # pipeline-notifications トピック購読 (chat-ui通知バッジ用)
+    # pipeline-notifications トピック購読 (画面の通知ベル用)
     - to:
         - namespaceSelector:
             matchLabels:
@@ -96,70 +113,11 @@ spec:
     # "waiting for a node assignment" 等でタイムアウトする。ELB の IP は再割り当て
     # されることがある(過去に実際に発生し Skupper リンク断の原因になった)ため、
     # この許可リストは ELB の IP が変わった際に更新が必要になる点に注意。
-    - to:
-        - ipBlock:
-            cidr: 18.119.154.139/32  # external-shop-cluster-kafka-asite advertised ELB (bootstrap AZ1、sandbox780)
-        - ipBlock:
-            cidr: 3.131.194.78/32  # external-shop-cluster-kafka-asite advertised ELB (bootstrap AZ2、sandbox780)
-        - ipBlock:
-            cidr: 18.189.234.206/32  # external-shop-cluster-kafka-asite advertised ELB (broker0 AZ1、sandbox780)
-        - ipBlock:
-            cidr: 3.13.187.72/32  # external-shop-cluster-kafka-asite advertised ELB (broker0 AZ2、sandbox780)
-        - ipBlock:
-            cidr: 18.116.108.240/32  # external-shop-cluster-kafka-asite advertised ELB (broker1 AZ1、sandbox780)
-        - ipBlock:
-            cidr: 18.117.205.137/32  # external-shop-cluster-kafka-asite advertised ELB (broker1 AZ2、sandbox780)
-        - ipBlock:
-            cidr: 18.116.78.10/32  # external-shop-cluster-kafka-asite advertised ELB (broker2 AZ1、sandbox780)
-        - ipBlock:
-            cidr: 3.130.41.83/32  # external-shop-cluster-kafka-asite advertised ELB (broker2 AZ2、sandbox780)
-        # asite ELB が IP を再割り当て (2026-07-22 確認、listTopics/createTopics が
-        # "Timed out waiting for a node assignment" で失敗する原因だった)。
-        # 上の8個の旧IPは残置し、新IPを追加する形で復旧。
-        - ipBlock:
-            cidr: 18.224.111.6/32  # external-shop-cluster-kafka-asite advertised ELB (再割り当て後、sandbox780)
-        - ipBlock:
-            cidr: 3.131.50.88/32  # external-shop-cluster-kafka-asite advertised ELB (再割り当て後、sandbox780)
-        # bsite の広告アドレスがブローカーごとの個別ELBに変わった (2026-07-25 確認、
-        # 旧ELBがDNSごと削除されており "Name or service not known" で失敗する原因
-        # だった)。bootstrap + broker0/1/2 それぞれの新ELB(2AZ)を許可する。
-        - ipBlock:
-            cidr: 18.188.224.151/32  # external-shop-cluster-kafka-bsite advertised ELB (bootstrap AZ1、sandbox3489)
-        - ipBlock:
-            cidr: 3.140.179.54/32  # external-shop-cluster-kafka-bsite advertised ELB (bootstrap AZ2、sandbox3489)
-        - ipBlock:
-            cidr: 18.220.35.137/32  # external-shop-cluster-kafka-bsite advertised ELB (broker0 AZ1、sandbox3489)
-        - ipBlock:
-            cidr: 3.133.205.126/32  # external-shop-cluster-kafka-bsite advertised ELB (broker0 AZ2、sandbox3489)
-        - ipBlock:
-            cidr: 18.190.121.246/32  # external-shop-cluster-kafka-bsite advertised ELB (broker1 AZ1、sandbox3489)
-        - ipBlock:
-            cidr: 3.132.162.17/32  # external-shop-cluster-kafka-bsite advertised ELB (broker1 AZ2、sandbox3489)
-        - ipBlock:
-            cidr: 18.220.32.92/32  # external-shop-cluster-kafka-bsite advertised ELB (broker2 AZ1、sandbox3489)
-        - ipBlock:
-            cidr: 3.142.34.148/32  # external-shop-cluster-kafka-bsite advertised ELB (broker2 AZ2、sandbox3489)
-        - ipBlock:
-            cidr: 13.59.243.104/32  # external-shop-cluster-kafka-csite advertised ELB (bootstrap AZ1、sandbox850)
-        - ipBlock:
-            cidr: 3.141.248.102/32  # external-shop-cluster-kafka-csite advertised ELB (bootstrap AZ2、sandbox850)
-        - ipBlock:
-            cidr: 13.59.7.106/32  # external-shop-cluster-kafka-csite advertised ELB (broker0 AZ1、sandbox850)
-        - ipBlock:
-            cidr: 3.136.74.195/32  # external-shop-cluster-kafka-csite advertised ELB (broker0 AZ2、sandbox850)
-        - ipBlock:
-            cidr: 18.116.139.253/32  # external-shop-cluster-kafka-csite advertised ELB (broker1 AZ1、sandbox850)
-        - ipBlock:
-            cidr: 3.12.67.142/32  # external-shop-cluster-kafka-csite advertised ELB (broker1 AZ2、sandbox850)
-        - ipBlock:
-            cidr: 18.117.60.108/32  # external-shop-cluster-kafka-csite advertised ELB (broker2 AZ1、sandbox850)
-        - ipBlock:
-            cidr: 3.13.234.199/32  # external-shop-cluster-kafka-csite advertised ELB (broker2 AZ2、sandbox850)
-        # csite は A/B サイトと異なり bootstrap と各ブローカーが別々の ELB (broker
-        # ごとに個別 LoadBalancer Service) になっているため、bootstrap 接続後の
-        # 個別ブローカーへの直接接続用に broker 0/1/2 の advertised ELB も追加。
-      ports:
-        - port: 9094
+    # A/B/C サイトの Kafka (external リスナー, 9094) への egress は、ここには書かない。
+    # 接続先は AWS ELB の IP で、再割り当てのたびに変わるため、別の NetworkPolicy
+    # `ai-agent-kafka-egress` に分け、script/refresh-kafka-egress.sh が管理する
+    # (NetworkPolicy は許可の和集合になるので、この方針と併用できる)。
+    # IP を git に固定すると、適用のたびに古い IP へ戻って Kafka に届かなくなる。
     # A/B/C サイト自身の Kubernetes API サーバーへの egress。delete_kafka_topic が
     # 削除前後に各サイトの MirrorMaker2 (KafkaMirrorMaker2 リソース) を
     # 一時停止/再開するために必要(スコープを絞った ServiceAccount トークン

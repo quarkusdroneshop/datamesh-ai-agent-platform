@@ -11,7 +11,7 @@ export interface ChatResponse {
 /**
  * /api/v1/chat は SSE (text/event-stream) で応答する。3秒以上かかる場合は
  * 途中経過として {"status": "..."} だけを含むイベントが挟まることがあり、
- * 最終結果には "reply" が含まれる。(frontend/chat-ui/src/api.ts と同じ実装)
+ * 最終結果には "reply" が含まれる。(旧 chat-ui と同じ実装。chat-ui は Datamesh Console に統合済み)
  */
 export async function sendChatMessage(
   baseUrl: string,

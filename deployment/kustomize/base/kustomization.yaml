@@ -20,7 +20,6 @@ resources:
   - mcp-server/deployment.yaml
   - mcp-server/service.yaml
   - postgresql/deployment.yaml
-  - chat-ui/deployment.yaml
   - namespace.yaml
   - rbac.yaml
   - networkpolicy.yaml

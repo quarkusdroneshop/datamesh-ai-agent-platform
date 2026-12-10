@@ -252,7 +252,7 @@ provision_keycloak() {
     echo "  クライアント business-api を作成しました"
   fi
 
-  # chat-ui用 publicクライアント (Authorization Code + PKCE)
+  # 画面(Datamesh Console)のログイン用 publicクライアント (Authorization Code + PKCE)。クライアントIDは chat-ui のまま
   if [ "$(curl -sk -H "$auth_header" "${base_url}/${KEYCLOAK_REALM}/clients?clientId=chat-ui" | python3 -c 'import sys,json; print(len(json.load(sys.stdin)))' 2>/dev/null)" == "0" ]; then
     curl -sk -X POST "${base_url}/${KEYCLOAK_REALM}/clients" -H "$auth_header" -H "Content-Type: application/json" -d "{
       \"clientId\": \"chat-ui\",
@@ -323,7 +323,6 @@ echo "  business-api を mvn package でビルド中..."
 (cd backend/business-api && mvn -q -DskipTests package)
 build_image business-api backend/business-api src/main/docker/Dockerfile.jvm
 build_image ai-agent-orchestrator . agent/orchestrator/Dockerfile
-build_image chat-ui frontend/chat-ui Dockerfile
 
 # ===== Kafka (共有クラスタ) デプロイ =====
 echo "Kafka (${KAFKA_NAMESPACE}) をデプロイ中..."
@@ -361,8 +360,7 @@ else
   echo "A/B/Cサイト閲覧用トークンのプロビジョニングをスキップ (ASITE_API_SERVER 等が未設定)"
 fi
 
-# chat-ui はブラウザから直接 各サービスの外部 Route を叩くため、
-# Route作成後に実際のホスト名を環境変数に反映する。
+# Route作成後に、実際のホスト名を環境変数に反映する。
 # OpenMetadata/Developer Hub は同じクラスタのappsドメインを共有している前提で、
 # 自クラスタのRouteホスト名からドメイン部分(先頭のroute名を除いた部分)を導出して組み立てる
 AI_AGENT_ROUTE_HOST="$(oc get route ai-agent-orchestrator -n "$NAMESPACE" -o jsonpath='{.spec.host}' 2>/dev/null)"
@@ -376,11 +374,6 @@ if [ -n "$AI_AGENT_ROUTE_HOST" ]; then
   OPENMETADATA_PUBLIC_BASE_URL="${OPENMETADATA_PUBLIC_BASE_URL:-http://openmetadata-openmetadata.${APPS_DOMAIN}}"
   OPENMETADATA_URL="${OPENMETADATA_URL:-${OPENMETADATA_PUBLIC_BASE_URL}/my-data}"
   DEVELOPER_HUB_URL="${DEVELOPER_HUB_URL:-https://backstage-developer-hub-quarkusdroneshop-rhdh.${APPS_DOMAIN}}"
-  oc set env deployment/chat-ui -n "$NAMESPACE" \
-    "API_BASE_URL=https://${AI_AGENT_ROUTE_HOST}" \
-    "KEYCLOAK_URL=https://${KEYCLOAK_ROUTE_HOST}" \
-    "OPENMETADATA_URL=${OPENMETADATA_URL}" \
-    "DEVELOPER_HUB_URL=${DEVELOPER_HUB_URL}" >/dev/null
   # AI Agent の応答にデータソースへのリンクを含めるため、orchestrator にも
   # 公開URL(パスなしのベース)を渡す。
   oc set env deployment/ai-agent-orchestrator -n "$NAMESPACE" \
@@ -396,7 +389,6 @@ fi
 # 既存イメージタグを再利用するデプロイ済み環境では、新しいビルドを反映するためロールアウトを促す
 oc rollout restart deployment/ai-agent-orchestrator -n "$NAMESPACE" 2>/dev/null || true
 oc rollout restart deployment/business-api -n "$NAMESPACE" 2>/dev/null || true
-oc rollout restart deployment/chat-ui -n "$NAMESPACE" 2>/dev/null || true
 
 # ArgoCD Application 作成
 if [ "$ENV" == "prod" ]; then

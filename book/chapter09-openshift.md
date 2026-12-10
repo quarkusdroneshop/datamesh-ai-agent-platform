@@ -157,9 +157,6 @@ spec:
       app: ai-agent-orchestrator
   ingress:
   - from:
-    - podSelector:
-        matchLabels:
-          app: chat-ui
     ports:
     - port: 8000
   egress:

@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import json
 import os
 import queue
@@ -116,23 +115,71 @@ class ChatRequest(BaseModel):
     max_tokens_level: str = DEFAULT_MAX_TOKENS_LEVEL
 
 
-def _identity_from_bearer_token(request: Request) -> tuple[str | None, list[str]]:
-    """Authorization ヘッダの Keycloak JWT からユーザー名とロールを取り出す。
-    NOTE: 署名検証は行わない (認可判断には使わず、表示・データ絞り込みの
-    UX 用途のみ)。認可が必要な操作は Business API 側の OIDC 検証に従う。"""
+# ---- 認証 (Keycloak の署名付き JWT を検証する) ----
+# AUTH_ENFORCE=true で、状態を変える API を「検証済みトークン + 必要ロール」に限定する。
+# false の間は検証結果を警告ログに残すだけで通す(Keycloak ログインへ切り替える移行期間用)。
+_JWKS_CLIENT = None
+
+
+def _jwks_client():
+    global _JWKS_CLIENT
+    if _JWKS_CLIENT is None:
+        import ssl
+
+        import jwt
+
+        issuer = os.getenv("OIDC_ISSUER", "").rstrip("/")
+        url = os.getenv("OIDC_JWKS_URL") or f"{issuer}/protocol/openid-connect/certs"
+        ctx = ssl.create_default_context()
+        if os.getenv("OIDC_TLS_VERIFY", "true").lower() == "false":   # 内部 Keycloak は自己署名のため
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        _JWKS_CLIENT = jwt.PyJWKClient(url, cache_keys=True, lifespan=3600, ssl_context=ctx)
+    return _JWKS_CLIENT
+
+
+def _verified_claims(request: Request) -> dict | None:
+    """署名・有効期限・発行者・クライアントを検証して claims を返す。検証できなければ None。"""
     auth = request.headers.get("authorization", "")
     if not auth.lower().startswith("bearer "):
-        return None, []
+        return None
     token = auth.split(" ", 1)[1]
     try:
-        payload_b64 = token.split(".")[1]
-        payload_b64 += "=" * (-len(payload_b64) % 4)
-        claims = json.loads(base64.urlsafe_b64decode(payload_b64))
-        username = claims.get("preferred_username")
-        roles = claims.get("realm_access", {}).get("roles", [])
-        return username, roles
-    except Exception:
-        return None, []
+        import jwt
+
+        issuer = os.getenv("OIDC_ISSUER", "").rstrip("/")
+        if not issuer:
+            return None
+        key = _jwks_client().get_signing_key_from_jwt(token).key
+        claims = jwt.decode(token, key, algorithms=["RS256"], issuer=issuer, options={"verify_aud": False})
+        allowed = [c for c in os.getenv("OIDC_ALLOWED_CLIENTS", "chat-ui").split(",") if c]
+        if allowed and claims.get("azp") not in allowed:
+            return None
+        return claims
+    except Exception as e:  # noqa: BLE001
+        log.warning("token_verification_failed", error=str(e)[:120])
+        return None
+
+
+def require_user(request: Request, roles: set[str] | None = None) -> str:
+    """呼び出したユーザー名を返す。AUTH_ENFORCE=true なら未認証は 401、ロール不足は 403。"""
+    enforce = os.getenv("AUTH_ENFORCE", "false").lower() == "true"
+    claims = _verified_claims(request)
+    if claims is None:
+        if enforce:
+            raise HTTPException(status_code=401, detail="authentication required")
+        log.warning("auth_not_enforced_unauthenticated", path=request.url.path)
+        return "anonymous"
+    user = claims.get("preferred_username") or claims.get("sub", "unknown")
+    have = set(claims.get("realm_access", {}).get("roles", []))
+    if roles and not (roles & have):
+        if enforce:
+            raise HTTPException(status_code=403, detail="insufficient role")
+        log.warning("auth_not_enforced_missing_role", user=user, need=sorted(roles), path=request.url.path)
+    return user
+
+
+_APPROVER_ROLES = set(filter(None, os.getenv("APPROVER_ROLES", "admin").split(",")))
 
 
 class ChatResponse(BaseModel):
@@ -149,6 +196,14 @@ class ApprovalRequest(BaseModel):
     thread_id: str
     approved: bool
     user_id: str = "anonymous"
+
+
+@app.get("/api/v1/model")
+def active_model():
+    """Chat が実際に使っているモデル名(画面の「利用モデル」表示用)。
+    ConfigMap の固定値ではなく、いま有効な設定(LLM_CHAT_MODEL、無ければ VLLM_MODEL)を返す。"""
+    return {"chat": os.getenv("LLM_CHAT_MODEL") or os.getenv("VLLM_MODEL", ""),
+            "analysis": os.getenv("LLM_ANALYSIS_MODEL") or os.getenv("VLLM_DEPLOYMENT", "")}
 
 
 @app.get("/health")
@@ -236,12 +291,16 @@ def _invoke_graph(req: ChatRequest, thread_id: str, config: dict, status_q: queu
 @app.post("/api/v1/chat")
 async def chat(req: ChatRequest, request: Request):
     thread_id = req.thread_id or str(uuid.uuid4())
-    # NOTE: chat-ui は現状 user_id/user_roles を body に含めないため、
-    # Authorization ヘッダの Keycloak トークンから解決する。
-    username, roles = _identity_from_bearer_token(request)
-    if username:
-        req.user_id = username
-        req.user_roles = roles
+    # 認証必須 (AUTH_ENFORCE=true で未認証は 401)。本人情報は検証済みトークンから決め、
+    # リクエスト本文の user_id / user_roles は信用しない (なりすまし・ロール詐称の防止)。
+    require_user(request)
+    claims = _verified_claims(request)
+    if claims:
+        req.user_id = claims.get("preferred_username") or claims.get("sub", "unknown")
+        req.user_roles = claims.get("realm_access", {}).get("roles", [])
+    else:  # AUTH_ENFORCE=false の移行期間のみ: 最低権限で扱う
+        req.user_id = "anonymous"
+        req.user_roles = ["viewer"]
     config = {
         "configurable": {
             "thread_id": thread_id,
@@ -319,12 +378,13 @@ async def chat(req: ChatRequest, request: Request):
 
 
 @app.post("/api/v1/approve")
-def approve(req: ApprovalRequest):
+def approve(req: ApprovalRequest, request: Request):
+    actor = require_user(request, _APPROVER_ROLES)
     if not req.approved:
         return {"thread_id": req.thread_id, "status": "rejected"}
 
     config = {"configurable": {"thread_id": req.thread_id}}
-    log.info("approval_received", thread_id=req.thread_id, user=req.user_id)
+    log.info("approval_received", thread_id=req.thread_id, user=actor)
 
     try:
         result = _graph.invoke(None, config=config)
@@ -337,12 +397,14 @@ def approve(req: ApprovalRequest):
 
 
 @app.get("/api/v1/notifications/recent")
-def notifications_recent():
+def notifications_recent(request: Request):
+    require_user(request)
     return {"notifications": get_notification_bridge().recent()}
 
 
 @app.get("/api/v1/notifications/stream")
-async def notifications_stream():
+async def notifications_stream(request: Request):
+    require_user(request)
     bridge = get_notification_bridge()
     queue = bridge.subscribe()
 
@@ -363,8 +425,174 @@ async def notifications_stream():
 
 
 @app.get("/api/v1/scheduled-tasks/recent")
-def scheduled_tasks_recent():
+def scheduled_tasks_recent(request: Request):
+    require_user(request)
     return {"tasks": get_scheduled_task_bridge().recent()}
+
+
+class ScheduledTaskReport(BaseModel):
+    task_name: str
+    fqn: str = "(全体)"
+    status: str = "ok"
+    message: str
+
+
+@app.post("/api/v1/scheduled-tasks/report")
+def scheduled_tasks_report(req: ScheduledTaskReport, request: Request):
+    """datamesh-watcher など外部の定期実行の結果を履歴パネルに載せる。
+    DATAMESH_CONSOLE_TOKEN と一致する X-Console-Token が必要。"""
+    expected = os.getenv("DATAMESH_CONSOLE_TOKEN", "")
+    if not expected or request.headers.get("X-Console-Token") != expected:
+        raise HTTPException(status_code=403, detail="forbidden")
+    status = req.status if req.status in ("ok", "changed", "error") else "ok"
+    return get_scheduled_task_bridge().report(req.task_name, req.fqn, status, req.message[:1000])
+
+
+def _console_call(method: str, path: str, headers: dict | None = None, **kw):
+    """Datamesh Console の API を呼ぶ(承認待ち提案の一覧・承認・却下用)。"""
+    import httpx
+
+    base = os.getenv("DATAMESH_CONSOLE_URL", "http://datamesh-console.datamesh-console.svc.cluster.local:8080").rstrip("/")
+    try:
+        r = httpx.request(method, base + path, headers={"X-Console-Token": os.getenv("DATAMESH_CONSOLE_TOKEN", ""), **(headers or {})}, timeout=60, **kw)
+        return r.status_code, r.json()
+    except Exception as e:  # noqa: BLE001
+        return 502, {"ok": False, "error": f"Datamesh Console に接続できません: {e}"}
+
+
+@app.get("/api/v1/proposals")
+def list_open_proposals(request: Request):
+    require_user(request)
+    """承認待ち(open)の提案。Chatbot の「承認待ち」パネルが表示する。"""
+    code, body = _console_call("GET", "/api/proposals")
+    if code >= 400:
+        raise HTTPException(status_code=code, detail=body.get("error", "error"))
+    keep = ("id", "kind", "site", "key", "title", "detail", "action")
+    return {"proposals": [{k: p.get(k) for k in keep} for p in body.get("proposals", []) if p.get("status") == "open"]}
+
+
+def _register_topic_everywhere(site: str, topic: str) -> dict:
+    """承認されたトピックを OpenMetadata と Datamesh Console に登録する。
+    Developer Hub は Console のカタログ(catalog/dataproducts.yaml)を取り込むため、Console 登録で反映される。"""
+    from tools.openmetadata.schema_tools import register_topic_metadata
+
+    site = site.upper()
+    service = f"external-shop-cluster-kafka-{site.lower()}site:9094"
+    bridge = get_scheduled_task_bridge()
+    description, note = bridge._enrich_topic_description(topic)
+    out = {"topic": topic, "site": site, "openmetadata": None, "console": None}
+
+    om = register_topic_metadata.invoke({"topic_name": topic, "service_name": service, "description": description})
+    out["openmetadata"] = {"ok": bool(om.get("success")), "error": om.get("error")}
+    code, body = _console_call("POST", "/api/topics", json={"site": site, "name": topic, "description": description})
+    out["console"] = {"ok": code < 400, "error": None if code < 400 else body.get("error")}
+    out["ok"] = out["openmetadata"]["ok"] and out["console"]["ok"]
+    return out
+
+
+def _unregister_topic_everywhere(site: str, topic: str) -> dict:
+    """ブローカーから消えたトピックの登録を OpenMetadata と Console から外す。
+    OpenMetadata は論理削除(hardDelete=false)なので、必要なら OpenMetadata 側で復元できる。
+    Developer Hub は Console のカタログを取り込むため、Console から外せば次回の取り込みで消える。"""
+    import httpx
+    from urllib.parse import quote
+
+    site = site.upper()
+    fqn = f"external-shop-cluster-kafka-{site.lower()}site:9094.{topic}"
+    out = {"topic": topic, "site": site, "openmetadata": None, "console": None}
+    base = os.getenv("OPENMETADATA_HOST", "").rstrip("/")
+    h = {"Authorization": "Bearer " + os.getenv("OPENMETADATA_JWT_TOKEN", "")}
+    try:
+        r = httpx.get(f"{base}/v1/topics/name/{quote(fqn, safe=':')}", headers=h, timeout=20)
+        if r.status_code == 404:
+            out["openmetadata"] = {"ok": True, "error": None, "note": "未登録"}
+        elif r.status_code >= 400:
+            out["openmetadata"] = {"ok": False, "error": f"HTTP {r.status_code}"}
+        else:
+            d = httpx.delete(f"{base}/v1/topics/{r.json()['id']}", params={"hardDelete": "false"}, headers=h, timeout=20)
+            out["openmetadata"] = {"ok": d.status_code < 400, "error": None if d.status_code < 400 else f"HTTP {d.status_code}"}
+    except Exception as e:  # noqa: BLE001
+        out["openmetadata"] = {"ok": False, "error": str(e)[:120]}
+    code, body = _console_call("DELETE", f"/api/topics/{site}/{quote(topic, safe='')}")
+    ok = code < 400 or code == 404   # 台帳に無い場合も成功扱い
+    out["console"] = {"ok": ok, "error": None if ok else body.get("error")}
+    out["ok"] = out["openmetadata"]["ok"] and out["console"]["ok"]
+    return out
+
+
+@app.post("/api/v1/topics/unregister")
+def unregister_topic(req: dict, request: Request):
+    import re
+
+    actor = require_user(request, _APPROVER_ROLES)
+
+    site, topic = str(req.get("site", "")).upper(), str(req.get("topic", ""))
+    if site not in ("A", "B", "C") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}", topic):
+        raise HTTPException(status_code=400, detail="invalid request")
+    res = _unregister_topic_everywhere(site, topic)
+    log.warning("topic_unregistered", actor=actor, site=site, topic=topic, ok=res.get("ok"))
+    _report_topic_registration(res, removed=True, actor=actor)
+    return res
+
+
+@app.post("/api/v1/topics/register")
+def register_topic(req: dict, request: Request):
+    """承認済みトピックの登録(OpenMetadata / Console / Developer Hub)。承認ボタンと、承認済み分の再登録に使う。"""
+    import re
+
+    actor = require_user(request, _APPROVER_ROLES)
+
+    site, topic = str(req.get("site", "")).upper(), str(req.get("topic", ""))
+    if site not in ("A", "B", "C") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}", topic):
+        raise HTTPException(status_code=400, detail="invalid request")
+    res = _register_topic_everywhere(site, topic)
+    log.warning("topic_registered", actor=actor, site=site, topic=topic, ok=res.get("ok"))
+    _report_topic_registration(res, actor=actor)
+    return res
+
+
+def _report_topic_registration(res: dict, removed: bool = False, actor: str = "") -> None:
+    def mark(x):
+        return "成功" if x and x["ok"] else f"失敗({(x or {}).get('error')})"
+    try:
+        get_scheduled_task_bridge().report(
+            "topic_registration", f"{res['site']}サイト/{res['topic']}",
+            "changed" if res.get("ok") else "error",
+            f"トピック {res['topic']} ({res['site']}サイト) の登録を{'削除' if removed else '追加'}: OpenMetadata {mark(res['openmetadata'])} / "
+            f"Datamesh Console・Developer Hub {mark(res['console'])}"
+            + (f" (操作: {actor})" if actor else ""),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@app.post("/api/v1/proposals/{proposal_id}/{decision}")
+def decide_proposal(proposal_id: str, decision: str, request: Request):
+    """Chatbot 上のボタン操作による承認/却下。ユーザーの検証だけ行い、承認の本体(トピック登録など)は
+    提案を持つ Datamesh Console に任せる(Console の画面から承認しても同じ処理になるよう、一本化している)。
+    ユーザーのトークンは Console にそのまま渡す。"""
+    import re
+
+    actor = require_user(request, _APPROVER_ROLES)
+    if decision not in ("approve", "reject") or not re.fullmatch(r"[0-9a-f]{12}", proposal_id):
+        raise HTTPException(status_code=400, detail="invalid request")
+    log.warning("proposal_decision", actor=actor, proposal_id=proposal_id, decision=decision)
+
+    fwd = {"X-Actor": actor}
+    if request.headers.get("authorization"):
+        fwd["Authorization"] = request.headers["authorization"]
+    code, body = _console_call("POST", f"/api/proposals/{proposal_id}/{decision}", headers=fwd, json={})
+    if code >= 400:
+        raise HTTPException(status_code=code, detail=body.get("error", "error"))
+    if not body.get("registration"):    # 登録を伴う承認は、登録側(topics/register)が履歴を残している
+        try:
+            get_scheduled_task_bridge().report(
+                "proposal_decision", proposal_id, "ok",
+                f"提案 {proposal_id} を{'承認' if decision == 'approve' else '却下'}しました (操作: {actor})",
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    return body
 
 
 class ScheduledTaskSettings(BaseModel):
@@ -380,7 +608,8 @@ def get_scheduled_task_settings():
 
 
 @app.put("/api/v1/settings/scheduled-task")
-def update_scheduled_task_settings(req: ScheduledTaskSettings):
+def update_scheduled_task_settings(req: ScheduledTaskSettings, request: Request):
+    require_user(request, _APPROVER_ROLES)
     return get_scheduled_task_bridge().update_settings(
         enabled=req.enabled,
         interval_seconds=req.interval_seconds,
@@ -402,9 +631,10 @@ def get_max_tokens_settings():
 
 
 @app.put("/api/v1/settings/max-tokens")
-def update_max_tokens_settings(req: MaxTokensSettings):
+def update_max_tokens_settings(req: MaxTokensSettings, request: Request):
+    require_user(request, _APPROVER_ROLES)
     store = get_settings_store()
-    updates = req.model_dump(exclude_none=True)
+    updates = req.dict(exclude_none=True)   # pydantic v1 (requirements は 1.10.17)
     if store:
         for level, value in updates.items():
             store.set(_MAX_TOKENS_SETTINGS_KEYS[level], str(value))
@@ -412,7 +642,8 @@ def update_max_tokens_settings(req: MaxTokensSettings):
 
 
 @app.get("/api/v1/scheduled-tasks/stream")
-async def scheduled_tasks_stream():
+async def scheduled_tasks_stream(request: Request):
+    require_user(request)
     bridge = get_scheduled_task_bridge()
     queue = bridge.subscribe()
 

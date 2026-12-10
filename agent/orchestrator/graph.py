@@ -891,7 +891,7 @@ def _clamp_tool_agent_max_tokens(requested_max_tokens: int) -> int:
     return min(requested_max_tokens, _TOOL_AGENT_MAX_TOKENS_CAP)
 
 
-_WRITE_TOOL_NAMES_SCHEMA = {"create_kafka_topic", "delete_kafka_topic"}
+_WRITE_TOOL_NAMES_SCHEMA = {"create_kafka_topic", "delete_kafka_topic", "register_datamesh_app", "remove_datamesh_app"}
 
 
 def schema_agent_node(state: AgentState) -> dict:

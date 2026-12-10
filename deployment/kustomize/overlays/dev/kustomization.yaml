@@ -23,6 +23,14 @@ patches:
         path: /spec/replicas
         value: 1
 
+  - target:
+      kind: Deployment
+      name: mcp-server
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+
 # イメージ: 内部レジストリのdevビルドを使用
 images:
   - name: quay.io/droneplatform/ai-agent-orchestrator
@@ -31,8 +39,9 @@ images:
   - name: quay.io/droneplatform/business-api
     newName: image-registry.openshift-image-registry.svc:5000/ai-agent-platform/business-api
     newTag: "dev"
-  - name: quay.io/droneplatform/chat-ui
-    newName: image-registry.openshift-image-registry.svc:5000/ai-agent-platform/chat-ui
+
+  - name: quay.io/droneplatform/mcp-server
+    newName: image-registry.openshift-image-registry.svc:5000/ai-agent-platform/mcp-server
     newTag: "dev"
 
 labels:

@@ -11,16 +11,14 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://github.com/quarkusdroneshop/datamesh-ai-agent-platform
-    targetRevision: main
+    repoURL: https://github.com/nmushino/datamesh-ai-agent-platform
+    targetRevision: master
     path: deployment/kustomize/overlays/dev
   destination:
     server: https://kubernetes.default.svc
     namespace: ai-agent-platform
   syncPolicy:
-    automated:
-      prune: true
-      selfHeal: true     # Git の状態からの手動変更を自動修正
+    # 最初は手動同期。差分が 0 になったことを確認してから automated (prune/selfHeal) を有効にする。
     syncOptions:
       - CreateNamespace=true
       - ApplyOutOfSyncOnly=true

@@ -10,8 +10,8 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://github.com/quarkusdroneshop/datamesh-ai-agent-platform
-    targetRevision: main
+    repoURL: https://github.com/nmushino/datamesh-ai-agent-platform
+    targetRevision: master
     path: deployment/argocd/apps
   destination:
     server: https://kubernetes.default.svc

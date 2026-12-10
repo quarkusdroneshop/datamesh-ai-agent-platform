@@ -3,6 +3,8 @@ from pathlib import Path
 from langgraph.prebuilt import create_react_agent
 
 from agent.common.llm import get_llm
+from tools.datamesh.console_tools import DATAMESH_TOOLS
+from tools.openshift.openshift_tools import list_routes, list_sites
 from tools.github import (
     find_github_files_by_name,
     get_github_file_content,
@@ -47,10 +49,13 @@ SCHEMA_TOOLS = [
     list_github_org_repos,
     add_data_lineage,
     remove_data_lineage,
+    *DATAMESH_TOOLS,
+    list_sites,
+    list_routes,
 ]
 
 # 実ブローカーへの書き込みを伴うため承認必須 (orchestrator の human_approval_node で参照)
-APPROVAL_REQUIRED_TOOLS = {"create_kafka_topic", "delete_kafka_topic"}
+APPROVAL_REQUIRED_TOOLS = {"create_kafka_topic", "delete_kafka_topic", "register_datamesh_app", "remove_datamesh_app"}
 
 
 def create_schema_agent(enable_thinking: bool = False, max_tokens: int = 1024):
