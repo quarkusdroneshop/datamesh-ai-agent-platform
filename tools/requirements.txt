@@ -22,3 +22,5 @@ opentelemetry-exporter-otlp-proto-grpc==1.25.0
 opentelemetry-instrumentation-httpx==0.46b0
 # Prometheus metrics
 prometheus-client==0.20.0
+# ランブック・機能仕様 (YAML) の読み込み (governance / workflow / coding / planning ツール)。kubernetes が依存する範囲と揃える
+pyyaml>=5.4.1

@@ -1,0 +1,25 @@
+name: service-onboarding
+description: 新しいマイクロサービスを、ラベル・カタログ・API 公開・スキーマ登録まで一通り整える
+parameters: [app_name, namespace]
+steps:
+  - id: check-catalog
+    title: catalog-info.yaml と Deployment のラベルを検査する
+    action: check_catalog_info
+    done_when: verdict が PASS (tekton.dev/cicd と kubernetes-label-selector の一致を含む)
+  - id: check-config
+    title: 必須設定の漏れを検査する
+    action: check_required_config
+    done_when: verdict が PASS
+  - id: rollout
+    title: Deployment が Ready であることを確認する
+    action: verify_deployment_ready
+    done_when: done が true
+  - id: expose-api
+    title: HTTPRoute / AuthPolicy / RateLimitPolicy を適用する (Connectivity Link)
+    action: apply_manifest
+    requires_approval: true
+    done_when: check_connectivity_link_policies の verdict が PASS
+  - id: register-metadata
+    title: OpenMetadata へ登録し、Apicurio へスキーマを登録する
+    action: 別エージェント (schema) へ依頼
+    done_when: OpenMetadata 上に資産とリネージが存在する

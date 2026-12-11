@@ -1,0 +1,33 @@
+name: environment-bootstrap
+description: ワークショップ用の環境を、Operator から主要コンポーネントの動作確認まで順に構築する
+parameters: [namespace]
+steps:
+  - id: check-ocp-version
+    title: OCP のバージョンを確認する (4.22 では Kafka が NotReady になるため、A/B/C は 4.21 系で作る)
+    action: oc version の確認 (get_events 等)
+    done_when: バージョンが 4.21 系である。4.22 の場合は作業を止めて報告する
+  - id: operators
+    title: 必要な Operator が導入済みかを確認する
+    action: apply_manifest
+    requires_approval: true
+    done_when: 各 Operator の CSV が Succeeded
+  - id: kafka
+    title: Kafka クラスタを作成する
+    action: apply_manifest
+    requires_approval: true
+    done_when: Kafka の Pod が全て Ready
+  - id: data-and-auth
+    title: Postgres と Keycloak をデプロイする
+    action: apply_manifest
+    requires_approval: true
+    done_when: verify_deployment_ready の done が true
+  - id: connectivity-link
+    title: Gateway と Connectivity Link (Kuadrant) の Policy を適用する
+    action: apply_manifest
+    requires_approval: true
+    done_when: check_connectivity_link_policies の verdict が PASS
+  - id: apps
+    title: アプリをデプロイし、必須設定を検査する
+    action: apply_manifest / check_required_config
+    requires_approval: true
+    done_when: 全 Deployment が Ready で、check_required_config の verdict が PASS

@@ -1,3 +1,4 @@
+import importlib
 import json
 import re
 
@@ -18,6 +19,24 @@ from agent.search_agent.agent import SEARCH_TOOLS
 from agent.search_agent.agent import SYSTEM_PROMPT as SEARCH_SYSTEM_PROMPT
 from tools.common.status import status_queue_var
 
+# NOTE: agent/governance-agent, workflow-agent, planning-agent, coding-agent はハイフン入りのディレクトリ名のため、
+# 通常の import 文では読み込めない。importlib で読み込む。
+_governance = importlib.import_module("agent.governance-agent.agent")
+GOVERNANCE_TOOLS = _governance.GOVERNANCE_TOOLS
+GOVERNANCE_SYSTEM_PROMPT = _governance.SYSTEM_PROMPT
+
+_workflow = importlib.import_module("agent.workflow-agent.agent")
+WORKFLOW_TOOLS = _workflow.WORKFLOW_TOOLS
+WORKFLOW_SYSTEM_PROMPT = _workflow.SYSTEM_PROMPT
+
+_planning = importlib.import_module("agent.planning-agent.agent")
+PLANNING_TOOLS = _planning.PLANNING_TOOLS
+PLANNING_SYSTEM_PROMPT = _planning.SYSTEM_PROMPT
+
+_coding = importlib.import_module("agent.coding-agent.agent")
+CODING_TOOLS = _coding.CODING_TOOLS
+CODING_SYSTEM_PROMPT = _coding.SYSTEM_PROMPT
+
 log = structlog.get_logger()
 
 # NOTE: 以前は langgraph.prebuilt.create_react_agent (内部でさらに1段コンパイル済み
@@ -33,6 +52,10 @@ _SUBAGENT_CONFIGS = {
     "schema":       (SCHEMA_TOOLS, SCHEMA_SYSTEM_PROMPT),
     "search":       (SEARCH_TOOLS, SEARCH_SYSTEM_PROMPT),
     "registration": (REGISTRATION_TOOLS, REGISTRATION_SYSTEM_PROMPT),
+    "governance":   (GOVERNANCE_TOOLS, GOVERNANCE_SYSTEM_PROMPT),
+    "workflow":     (WORKFLOW_TOOLS, WORKFLOW_SYSTEM_PROMPT),
+    "planning":     (PLANNING_TOOLS, PLANNING_SYSTEM_PROMPT),
+    "coding":       (CODING_TOOLS, CODING_SYSTEM_PROMPT),
 }
 
 
@@ -1037,6 +1060,61 @@ def registration_agent_node(state: AgentState) -> dict:
     }
 
 
+def governance_agent_node(state: AgentState) -> dict:
+    """読み取り専用の検査エージェント。変更系ツールを持たないため承認フローは通らない。"""
+    log.info("governance_agent_invoked", thread_id=state.get("thread_id"))
+    input_messages = _recent_messages(state)
+    new_messages = _invoke_subagent_ensured(
+        "governance",
+        state.get("enable_thinking", False),
+        _clamp_tool_agent_max_tokens(state.get("max_tokens", 1024)),
+        input_messages,
+    )
+    return {
+        "messages": new_messages,
+        "active_agent": "governance",
+        "agent_output": {"messages": [new_messages[-1].content]},
+        "token_usage": sum_tokens(new_messages),
+    }
+
+
+def _approval_agent_node(agent_name: str, state: AgentState) -> dict:
+    """変更系ツールを持ち、承認 (Human-in-the-Loop) を要するサブエージェント (workflow / planning / coding) の共通ノード。
+
+    応答に「承認」という語が含まれる場合は確認待ちとして human_approval へ遷移する
+    (registration / schema と同じ方式)。承認後は同じノードに戻って実行する。"""
+    log.info(f"{agent_name}_agent_invoked", thread_id=state.get("thread_id"))
+    input_messages = _recent_messages(state)
+    new_messages = _invoke_subagent_ensured(
+        agent_name,
+        state.get("enable_thinking", False),
+        _clamp_tool_agent_max_tokens(state.get("max_tokens", 1024)),
+        input_messages,
+    )
+    last_content = new_messages[-1].content
+    requires_approval = "承認" in last_content or "confirm" in last_content.lower()
+    return {
+        "messages": new_messages,
+        "active_agent": agent_name,
+        "requires_approval": requires_approval,
+        "approval_action": last_content if requires_approval else "",
+        "agent_output": {"messages": [last_content]},
+        "token_usage": sum_tokens(new_messages),
+    }
+
+
+def workflow_agent_node(state: AgentState) -> dict:
+    return _approval_agent_node("workflow", state)
+
+
+def planning_agent_node(state: AgentState) -> dict:
+    return _approval_agent_node("planning", state)
+
+
+def coding_agent_node(state: AgentState) -> dict:
+    return _approval_agent_node("coding", state)
+
+
 def human_approval_node(state: AgentState) -> dict:
     # NOTE: 実際の一時停止は create_graph() の interrupt_before=["human_approval"]
     # が担う(承認待ちの間、このノードは実行されない)。/api/v1/approve からの
@@ -1075,8 +1153,9 @@ def _route_after_approval(state: AgentState) -> str:
     # なるバグがあった(チャットで直接「承認します」と返信した場合は毎回
     # 新規にグラフが最初から実行され schema_agent_node が再度呼ばれるため
     # 気づかれにくかった)。
-    if state.get("active_agent") == "registration":
-        return "registration_agent"
+    active = state.get("active_agent")
+    if active in ("registration", "workflow", "planning", "coding"):
+        return f"{active}_agent"
     return "schema_agent"
 
 
@@ -1088,6 +1167,10 @@ def create_graph(checkpointer=None) -> object:
     graph.add_node("schema_agent", schema_agent_node)
     graph.add_node("search_agent", search_agent_node)
     graph.add_node("registration_agent", registration_agent_node)
+    graph.add_node("governance_agent", governance_agent_node)
+    graph.add_node("workflow_agent", workflow_agent_node)
+    graph.add_node("planning_agent", planning_agent_node)
+    graph.add_node("coding_agent", coding_agent_node)
     graph.add_node("human_approval", human_approval_node)
 
     graph.set_entry_point("intent_classifier")
@@ -1100,11 +1183,16 @@ def create_graph(checkpointer=None) -> object:
             "schema":       "schema_agent",
             "search":       "search_agent",
             "registration": "registration_agent",
+            "governance":   "governance_agent",
+            "workflow":     "workflow_agent",
+            "planning":     "planning_agent",
+            "coding":       "coding_agent",
         },
     )
 
     graph.add_edge("chitchat", END)
     graph.add_edge("search_agent", END)
+    graph.add_edge("governance_agent", END)
 
     graph.add_conditional_edges(
         "schema_agent",
@@ -1124,12 +1212,25 @@ def create_graph(checkpointer=None) -> object:
         },
     )
 
+    for _name in ("workflow_agent", "planning_agent", "coding_agent"):
+        graph.add_conditional_edges(
+            _name,
+            _check_approval,
+            {
+                "done":           END,
+                "needs_approval": "human_approval",
+            },
+        )
+
     graph.add_conditional_edges(
         "human_approval",
         _route_after_approval,
         {
             "schema_agent":       "schema_agent",
             "registration_agent": "registration_agent",
+            "workflow_agent":     "workflow_agent",
+            "planning_agent":     "planning_agent",
+            "coding_agent":       "coding_agent",
         },
     )
 

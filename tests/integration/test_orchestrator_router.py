@@ -38,3 +38,84 @@ def test_classify_intent(text, expected_intent):
 def test_route_to_agent(intent, expected_agent):
     state = {"intent": intent, "messages": [], "thread_id": "test"}
     assert route_to_agent(state) == expected_agent
+
+
+@pytest.mark.parametrize("text", [
+    "ガバナンスチェックをして",
+    "必須設定の漏れを確認して",
+    "counterのConfigMapに設定漏れがないか見て",
+    "catalog-info.yamlを検査して",
+    "tekton.dev/cicd アノテーションがあるか",
+    "ラベルがセレクタと一致しているか",
+    "仕様の事後条件にテストがあるか確認して",
+    "ポリシー違反がないか確認して",
+])
+def test_governance_intent(text):
+    assert classify_intent(text) == "governance"
+    assert route_to_agent({"intent": "governance"}) == "governance"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("データ品質を確認したい", "metadata_search"),
+    ("podのログを確認して", "platform_ops"),
+    ("トピックを作成して", "schema_sync"),
+])
+def test_governance_does_not_shadow_existing_intents(text, expected):
+    assert classify_intent(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "リワードポイント付与を実装して",
+    "specs/reward-point-grant.yaml の機能を実装したい",
+    "この仕様のテストを書いて",
+    "プルリクを作って",
+    "コードを修正してください",
+])
+def test_coding_intent(text):
+    assert classify_intent(text) == "coding"
+    assert route_to_agent({"intent": "coding"}) == "coding"
+
+
+@pytest.mark.parametrize("text", [
+    "ランブックを実行して",
+    "新しい環境を構築して",
+    "サービスのオンボーディングを進めて",
+    "クラスタ移行の手順を確認したい",
+    "orders-up が止まったので復旧手順を実行して",
+])
+def test_workflow_intent(text):
+    assert classify_intent(text) == "workflow"
+    assert route_to_agent({"intent": "workflow"}) == "workflow"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("podを再起動して", "platform_ops"),
+    ("デプロイの状態を教えて", "platform_ops"),
+    ("仕様のテストカバレッジを確認して", "governance"),
+    ("必須設定の漏れを確認して", "governance"),
+    ("顧客を登録してください", "data_register"),
+    ("データを検索して", "metadata_search"),
+])
+def test_new_intents_do_not_shadow_existing(text, expected):
+    assert classify_intent(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "リワードポイント付与の仕様を作って",
+    "仕様をまとめてください",
+    "要件を整理したい",
+    "事後条件を洗い出して",
+    "この機能の仕様のドラフトを作成して",
+])
+def test_planning_intent(text):
+    assert classify_intent(text) == "planning"
+    assert route_to_agent({"intent": "planning"}) == "planning"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("この仕様のテストを書いて", "coding"),
+    ("仕様を実装して", "coding"),
+    ("仕様のテストカバレッジを確認して", "governance"),
+])
+def test_planning_does_not_shadow_coding_or_governance(text, expected):
+    assert classify_intent(text) == expected
