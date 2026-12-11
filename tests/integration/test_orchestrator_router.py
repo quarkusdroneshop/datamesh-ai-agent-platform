@@ -166,3 +166,39 @@ def test_validation_intent(text):
 ])
 def test_validation_does_not_shadow_existing_intents(text, expected):
     assert classify_intent(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "現在、起動しているPodを確認できますか？",   # 実際に Console のチャットでエラーになった質問
+    "Podの一覧を見せて",
+    "どのPodが動いていますか",
+    "podを教えて",
+    "Podは何個ありますか",
+    "pods が起動しているか知りたい",
+    "ポッドの状況を教えて",
+    "namespaceの一覧を見せて",
+    "ネームスペースを教えて",
+    "ルートの一覧を見せて",
+    "routeを確認したい",
+    "Deploymentの状態を教えて",
+    "デプロイメントの状態を教えて",
+])
+def test_operations_phrases(text):
+    assert classify_intent(text) == "operations"
+    assert route_to_agent({"intent": "operations"}) == "operations"
+
+
+@pytest.mark.parametrize("text,expected", [
+    # 英単語の一部は拾わない
+    ("podcastの情報を教えて", "unknown"),
+    ("tripodについて", "unknown"),
+    # 変更を伴う依頼は、読み取り専用の operations ではなく workflow へ
+    ("Podを再起動して", "workflow"),
+    ("podをスケールして", "workflow"),
+    # 先に判定される意図は変わらない
+    ("podの設定漏れがないか確認して", "governance"),
+    ("スキーマを同期してください", "schema_sync"),
+    ("顧客を検索して", "data_search"),
+])
+def test_pod_phrases_do_not_shadow_other_intents(text, expected):
+    assert classify_intent(text) == expected
