@@ -1,0 +1,32 @@
+name: cluster-migration
+description: クラスタを切り替えたあと、ホスト名・Policy・証明書・ConfigMap を新環境に合わせて疎通まで確認する (Connectivity Link 前提。3scale の手順は使わない)
+parameters: [namespace, new_domain]
+steps:
+  - id: snapshot-env
+    title: 変更前の ConfigMap と Deployment の env を控える (kubeconfig 切れでの再デプロイは env が消えるため)
+    action: get_deployment_status / read 系ツール
+    done_when: 控えの内容を報告に記録している
+  - id: update-hosts
+    title: Gateway と HTTPRoute のホスト名を新ドメインに更新する
+    action: apply_manifest
+    requires_approval: true
+    done_when: 旧ドメインを参照する Route が残っていない
+  - id: recreate-policies
+    title: DNSPolicy / TLSPolicy を再作成し、証明書の発行を待つ
+    action: apply_manifest
+    requires_approval: true
+    done_when: check_connectivity_link_policies の verdict が PASS
+  - id: update-config
+    title: ConfigMap を新環境の値に合わせる
+    action: apply_manifest
+    requires_approval: true
+    done_when: check_required_config の verdict が PASS
+  - id: restart
+    title: 影響する Deployment を再起動する
+    action: restart_deployment
+    requires_approval: true
+    done_when: 各 Deployment で verify_deployment_ready の done が true
+  - id: smoke
+    title: 疎通を確認する
+    action: list_routes / get_pod_logs
+    done_when: 新ドメインの Route が存在し、アプリのログに接続エラーが無い

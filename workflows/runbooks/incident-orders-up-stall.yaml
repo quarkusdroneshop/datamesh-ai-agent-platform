@@ -1,0 +1,26 @@
+name: incident-orders-up-stall
+description: "orders-up が停滞したときの切り分けと復旧 (過去事例 - ConfigMap に APICURIO_REGISTRY_URL が無く、liveness の再起動ループになった)"
+parameters: [deployment, namespace]
+steps:
+  - id: check-config
+    title: 必須設定の漏れを検査する
+    action: check_required_config
+    done_when: verdict が PASS、または漏れているキーが特定できている
+  - id: inspect-pods
+    title: Pod の状態と直近のログ・Event を確認する
+    action: get_pods / get_pod_logs / get_events
+    done_when: 再起動回数・直近のエラー・Event から原因の仮説が 1 つ以上ある
+  - id: fix-config
+    title: 不足している ConfigMap のキーを追加する (修正案を提示して承認を得る)
+    action: apply_manifest
+    requires_approval: true
+    done_when: 追加したキーが ConfigMap に存在し、値が空でない
+  - id: restart
+    title: Deployment を再起動する
+    action: restart_deployment
+    requires_approval: true
+    done_when: verify_deployment_ready の done が true
+  - id: confirm-flow
+    title: メッセージが流れ始めたことを確認する
+    action: get_pod_logs
+    done_when: 再起動後のログにエラーが無く、orders-up の処理ログが出ている

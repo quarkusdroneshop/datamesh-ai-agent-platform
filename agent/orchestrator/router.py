@@ -13,6 +13,31 @@ _INTENT_PATTERNS: list[tuple[str, list[str]]] = [
         r"^hello[!.\s]*$", r"^hi[!.\s]*$", r"^hey[!.\s]*$",
         r"^ありがとう(ございます)?[!!。、\s]*$", r"^よろしく(お願いします)?[!!。、\s]*$",
     ]),
+    # Coding — 仕様からの実装・テスト追加。governance の "仕様.*テスト" より先に判定する
+    # ("仕様のテストを書いて" は実装依頼、"仕様のテストカバレッジを確認" は検査依頼)。
+    ("coding", [
+        "実装して", "実装したい", "実装を.*(お願い|依頼)", "機能.*(追加して|実装)",
+        "コード.*(修正|変更|書い|生成)", "テスト.*(書い|追加して|作成して)",
+        "(プルリク|pull ?request).*(作|出)", "リファクタ", "specs/", "仕様.*実装",
+    ]),
+    # Workflow — ランブックに従った複数ステップの作業。単発の "再起動" 等は platform_ops のまま。
+    ("workflow", [
+        "ランブック", "runbook", "ワークフロー.*(実行|進め)",
+        "環境.*(構築|払い出し)", "オンボーディング", "onboarding",
+        "クラスタ.*移行", "移行.*(手順|作業)", "(障害|復旧).*(手順|対応.*実行)",
+        "orders-up.*(停滞|止ま)",
+    ]),
+    # Governance — 規約・ポリシーの検査 (読み取り専用)。"確認"/"チェック" 等の汎用語は
+    # 他の意図に取られやすいため、ガバナンス固有の語との組み合わせに限定し、
+    # schema_sync / metadata_search より先に判定する。
+    ("governance", [
+        "ガバナンス", "governance", "コンプライアンス", "compliance",
+        "規約.*(確認|検査|チェック|違反)", "ポリシー.*(確認|検査|チェック|違反)",
+        "(必須|設定).*(漏れ|不足|欠落)", "必須設定", "required.*config",
+        "catalog-info.*(確認|検査|チェック)", "カタログ.*(検査|チェック)",
+        "tekton\\.dev/cicd", "ラベル.*(一致|不一致|整合)",
+        "仕様.*(テスト|カバレッジ|対応)", "事後条件.*(テスト|確認)", "前提条件.*(テスト|確認)",
+    ]),
     # NOTE: metadata_search の "検索"/"テーブル.*説明" 等は汎用的すぎるため、
     # より具体的な data_search / metadata_update / data_register / data_update
     # を先にチェックしないと誤って metadata_search にマッチしてしまう。
@@ -96,6 +121,9 @@ _INTENT_TO_AGENT = {
     "data_update":      "registration",
     "lineage_check":    "search",
     "platform_ops":     "platform_ops",
+    "governance":       "governance",
+    "coding":           "coding",
+    "workflow":         "workflow",
     "unknown":          "search",
 }
 
