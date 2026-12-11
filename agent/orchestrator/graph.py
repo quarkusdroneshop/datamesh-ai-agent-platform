@@ -19,11 +19,15 @@ from agent.search_agent.agent import SEARCH_TOOLS
 from agent.search_agent.agent import SYSTEM_PROMPT as SEARCH_SYSTEM_PROMPT
 from tools.common.status import status_queue_var
 
-# NOTE: agent/governance-agent, workflow-agent, planning-agent, coding-agent はハイフン入りのディレクトリ名のため、
+# NOTE: agent/governance-agent, operations-agent, workflow-agent, planning-agent, coding-agent はハイフン入りのディレクトリ名のため、
 # 通常の import 文では読み込めない。importlib で読み込む。
 _governance = importlib.import_module("agent.governance-agent.agent")
 GOVERNANCE_TOOLS = _governance.GOVERNANCE_TOOLS
 GOVERNANCE_SYSTEM_PROMPT = _governance.SYSTEM_PROMPT
+
+_operations = importlib.import_module("agent.operations-agent.agent")
+OPERATIONS_TOOLS = _operations.OPERATIONS_TOOLS
+OPERATIONS_SYSTEM_PROMPT = _operations.SYSTEM_PROMPT
 
 _workflow = importlib.import_module("agent.workflow-agent.agent")
 WORKFLOW_TOOLS = _workflow.WORKFLOW_TOOLS
@@ -53,6 +57,7 @@ _SUBAGENT_CONFIGS = {
     "search":       (SEARCH_TOOLS, SEARCH_SYSTEM_PROMPT),
     "registration": (REGISTRATION_TOOLS, REGISTRATION_SYSTEM_PROMPT),
     "governance":   (GOVERNANCE_TOOLS, GOVERNANCE_SYSTEM_PROMPT),
+    "operations":   (OPERATIONS_TOOLS, OPERATIONS_SYSTEM_PROMPT),
     "workflow":     (WORKFLOW_TOOLS, WORKFLOW_SYSTEM_PROMPT),
     "planning":     (PLANNING_TOOLS, PLANNING_SYSTEM_PROMPT),
     "coding":       (CODING_TOOLS, CODING_SYSTEM_PROMPT),
@@ -1078,6 +1083,24 @@ def governance_agent_node(state: AgentState) -> dict:
     }
 
 
+def operations_agent_node(state: AgentState) -> dict:
+    """読み取り専用の運用エージェント。変更系ツールを持たないため承認フローは通らない。"""
+    log.info("operations_agent_invoked", thread_id=state.get("thread_id"))
+    input_messages = _recent_messages(state)
+    new_messages = _invoke_subagent_ensured(
+        "operations",
+        state.get("enable_thinking", False),
+        _clamp_tool_agent_max_tokens(state.get("max_tokens", 1024)),
+        input_messages,
+    )
+    return {
+        "messages": new_messages,
+        "active_agent": "operations",
+        "agent_output": {"messages": [new_messages[-1].content]},
+        "token_usage": sum_tokens(new_messages),
+    }
+
+
 def _approval_agent_node(agent_name: str, state: AgentState) -> dict:
     """変更系ツールを持ち、承認 (Human-in-the-Loop) を要するサブエージェント (workflow / planning / coding) の共通ノード。
 
@@ -1168,6 +1191,7 @@ def create_graph(checkpointer=None) -> object:
     graph.add_node("search_agent", search_agent_node)
     graph.add_node("registration_agent", registration_agent_node)
     graph.add_node("governance_agent", governance_agent_node)
+    graph.add_node("operations_agent", operations_agent_node)
     graph.add_node("workflow_agent", workflow_agent_node)
     graph.add_node("planning_agent", planning_agent_node)
     graph.add_node("coding_agent", coding_agent_node)
@@ -1184,6 +1208,7 @@ def create_graph(checkpointer=None) -> object:
             "search":       "search_agent",
             "registration": "registration_agent",
             "governance":   "governance_agent",
+            "operations":   "operations_agent",
             "workflow":     "workflow_agent",
             "planning":     "planning_agent",
             "coding":       "coding_agent",
@@ -1193,6 +1218,7 @@ def create_graph(checkpointer=None) -> object:
     graph.add_edge("chitchat", END)
     graph.add_edge("search_agent", END)
     graph.add_edge("governance_agent", END)
+    graph.add_edge("operations_agent", END)
 
     graph.add_conditional_edges(
         "schema_agent",

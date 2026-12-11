@@ -1,0 +1,38 @@
+"""Operations Agent が読み取り専用であることの検査 (変更系ツールを持たないこと)。"""
+import importlib
+
+A = importlib.import_module("agent.operations-agent.agent")
+W = importlib.import_module("agent.workflow-agent.agent")
+C = importlib.import_module("agent.coding-agent.agent")
+
+# クラスター・ファイル・Git を変更するツール
+WRITE_TOOLS = {
+    "restart_deployment", "scale_deployment", "apply_manifest",
+    "write_file", "git_commit", "git_create_branch",
+}
+
+
+def _names(tools):
+    return {t.name for t in tools}
+
+
+def test_operations_agent_has_no_write_tools():
+    assert _names(A.OPERATIONS_TOOLS).isdisjoint(WRITE_TOOLS)
+    assert A.APPROVAL_REQUIRED_TOOLS == set()
+
+
+def test_tool_names_are_unique():
+    names = [t.name for t in A.OPERATIONS_TOOLS]
+    assert len(names) == len(set(names))
+
+
+def test_write_tools_live_only_in_approval_agents():
+    # 変更系ツールは、承認付きの workflow / coding にだけある
+    assert {"restart_deployment", "scale_deployment", "apply_manifest"} <= W.APPROVAL_REQUIRED_TOOLS
+    assert {"write_file", "git_commit", "git_create_branch"} <= C.APPROVAL_REQUIRED_TOOLS
+
+
+def test_prompt_points_to_other_agents_for_changes():
+    p = A.SYSTEM_PROMPT
+    assert "ワークフローエージェント" in p and "コーディングエージェント" in p
+    assert "読み取り" in p

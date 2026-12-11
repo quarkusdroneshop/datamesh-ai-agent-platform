@@ -57,7 +57,7 @@ def test_governance_intent(text):
 
 @pytest.mark.parametrize("text,expected", [
     ("データ品質を確認したい", "metadata_search"),
-    ("podのログを確認して", "platform_ops"),
+    ("podのログを確認して", "operations"),
     ("トピックを作成して", "schema_sync"),
 ])
 def test_governance_does_not_shadow_existing_intents(text, expected):
@@ -89,8 +89,8 @@ def test_workflow_intent(text):
 
 
 @pytest.mark.parametrize("text,expected", [
-    ("podを再起動して", "platform_ops"),
-    ("デプロイの状態を教えて", "platform_ops"),
+    ("podを再起動して", "workflow"),
+    ("デプロイの状態を教えて", "operations"),
     ("仕様のテストカバレッジを確認して", "governance"),
     ("必須設定の漏れを確認して", "governance"),
     ("顧客を登録してください", "data_register"),
@@ -118,4 +118,26 @@ def test_planning_intent(text):
     ("仕様のテストカバレッジを確認して", "governance"),
 ])
 def test_planning_does_not_shadow_coding_or_governance(text, expected):
+    assert classify_intent(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "podの状態を確認して",
+    "counterのpodのログを見せて",
+    "デプロイの状態を教えて",
+    "oc get pods を実行した結果を見たい",
+    "ファイルを読んで",
+])
+def test_operations_intent(text):
+    assert classify_intent(text) == "operations"
+    assert route_to_agent({"intent": "operations"}) == "operations"
+
+
+@pytest.mark.parametrize("text,expected", [
+    # 変更を伴う操作は、読み取り専用の operations ではなく、承認付きの workflow / coding へ
+    ("counterを再起動して", "workflow"),
+    ("replicasを3にスケールして", "workflow"),
+    ("変更をコミットしてください", "coding"),
+])
+def test_changing_operations_are_not_routed_to_operations(text, expected):
     assert classify_intent(text) == expected

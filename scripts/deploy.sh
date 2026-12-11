@@ -30,7 +30,7 @@ set -e
 #     ASITE_API_SERVER / ASITE_ADMIN_USER / ASITE_ADMIN_PASSWORD
 #     BSITE_API_SERVER / BSITE_ADMIN_USER / BSITE_ADMIN_PASSWORD
 #     CSITE_API_SERVER / CSITE_ADMIN_USER / CSITE_ADMIN_PASSWORD
-#       - 指定したサイトのみ、platform-ops-agent から view 権限で問い合わせ
+#       - 指定したサイトのみ、operations-agent から view 権限で問い合わせ
 #         できるようになる (scripts/provision-site-view-tokens.sh 参照)
 #
 #   例:
@@ -347,7 +347,7 @@ echo "Kustomize でデプロイ中..."
 oc apply -k "deployment/kustomize/overlays/${ENV}" -n "$NAMESPACE"
 
 # ===== A/B/Cサイト閲覧用トークンのプロビジョニング (任意) =====
-# platform-ops-agent の list_namespaces/get_pods/list_services/list_routes が
+# operations-agent の list_namespaces/get_pods/list_services/list_routes が
 # 各サイトを問い合わせるための view ロールトークンを発行する。
 # <SITE>_API_SERVER/<SITE>_ADMIN_USER/<SITE>_ADMIN_PASSWORD が
 # 1つも設定されていない場合はスキップする(既存デプロイの再実行等、

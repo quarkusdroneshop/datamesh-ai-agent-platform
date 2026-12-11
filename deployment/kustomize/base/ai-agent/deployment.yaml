@@ -156,7 +156,7 @@ spec:
                   name: csite-mm2-pause-token
                   key: token
                   optional: true
-            # platform-ops-agent の list_namespaces/get_pods/list_services/list_routes が
+            # operations-agent の list_namespaces/get_pods/list_services/list_routes が
             # A/B/Cサイトを問い合わせるために使う、各サイト自身のKubernetes APIへの
             # 閲覧専用(view ロール)ServiceAccountトークン。未設定でも動作するが、
             # その場合は対象サイトへの問い合わせがエラーになる
