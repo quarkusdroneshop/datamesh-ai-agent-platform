@@ -39,5 +39,5 @@ def test_approval_agents_return_to_themselves():
     for name in ("schema", "registration", "workflow", "planning", "coding"):
         assert f"{name}_agent" in back
     # 読み取り専用のエージェントは、承認ノードを通らない
-    for name in ("governance", "operations", "search"):
+    for name in ("governance", "operations", "validation", "search"):
         assert f"{name}_agent" not in back

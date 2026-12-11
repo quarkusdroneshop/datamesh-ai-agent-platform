@@ -34,6 +34,7 @@ OpenMetadata             Quarkus API
 | Search Agent | `agent/search_agent/` | データ資産検索、リネージ、データ品質メトリクス、顧客/BOM検索、会話履歴検索 | なし(読み取り専用) |
 | Registration Agent | `agent/registration_agent/` | 顧客/BOM の登録・検索・更新(Business API 経由) | `update_customer`, `register_bom` |
 | Operations Agent | `agent/operations-agent/` | OpenShift(Pod/Deployment/Route/Event/ログ/複数サイト状態確認)、Git(検索/読み取り)、Filesystem(読み取り/検索)、必須設定の検査。**読み取り専用** | なし(変更は Workflow / Coding エージェントが承認付きで担当) |
+| Validation Agent | `agent/validation-agent/` | 変更後の受け入れ検証。仕様の受け入れ例・事後条件を実環境の観測(GET の API、ログ、データ品質)で判定し、Avro スキーマの後方互換を Apicurio Registry(サイトごと)に対して確認する。**読み取り専用**。操作が要る確認は、必要な操作を示して実施後に観測する | なし |
 | Governance Agent | `agent/governance-agent/` | 必須設定(ConfigMap/Secret)の漏れ、catalog-info と Topology/Tekton アノテーション、仕様とテストの対応の検査。**読み取り専用** | なし |
 | Planning Agent | `agent/planning-agent/` | 曖昧な依頼を機能仕様(前提条件・事後条件・機能要件)のドラフトに整える。未決事項は `open_questions` に残す | `save_feature_spec_draft` |
 | Coding Agent | `agent/coding-agent/` | 仕様を検証してから実装・テスト。空欄や未決事項があれば質問を返す | `write_file`, `git_create_branch`, `git_commit` |

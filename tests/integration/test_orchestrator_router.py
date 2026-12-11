@@ -141,3 +141,28 @@ def test_operations_intent(text):
 ])
 def test_changing_operations_are_not_routed_to_operations(text, expected):
     assert classify_intent(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "受け入れ検証をして",
+    "スキーマの互換性を確認して",
+    "このイベントの後方互換を検証して",
+    "デプロイ後の動作を確認して",
+    "仕様どおりに動いているか確認して",
+    "実環境で事後条件を検証して",
+])
+def test_validation_intent(text):
+    assert classify_intent(text) == "validation"
+    assert route_to_agent({"intent": "validation"}) == "validation"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("スキーマを同期してください", "schema_sync"),
+    ("デプロイの状態を教えて", "operations"),
+    ("仕様のテストカバレッジを確認して", "governance"),
+    ("必須設定の漏れを確認して", "governance"),
+    ("データ品質を確認したい", "metadata_search"),
+    ("仕様を実装して", "coding"),
+])
+def test_validation_does_not_shadow_existing_intents(text, expected):
+    assert classify_intent(text) == expected

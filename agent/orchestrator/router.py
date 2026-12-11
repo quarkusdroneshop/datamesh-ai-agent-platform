@@ -37,6 +37,12 @@ _INTENT_PATTERNS: list[tuple[str, list[str]]] = [
         "orders-up.*(停滞|止ま)",
         "再起動", "スケール", "レプリカ.*(変更|増|減|にして)", "restart", "scale",
     ]),
+    # Validation — 変更後の受け入れ検証 (実環境の観測、スキーマの後方互換)。静的な規約の検査 (governance) とは別。
+    ("validation", [
+        "受け入れ.*(検証|テスト|確認)", "(実環境|本番相当|開発環境).*(検証|確認)", "デプロイ後.*(検証|確認)",
+        "(スキーマ|イベント).*互換", "互換性.*(確認|検証|チェック)", "後方互換", "avro.*(互換|比較)",
+        "事後条件.*(検証|実環境)", "仕様どおり.*(動|確認|検証)", "e2e.*(検証|確認)",
+    ]),
     # Governance — 規約・ポリシーの検査 (読み取り専用)。"確認"/"チェック" 等の汎用語は
     # 他の意図に取られやすいため、ガバナンス固有の語との組み合わせに限定し、
     # schema_sync / metadata_search より先に判定する。
@@ -132,6 +138,7 @@ _INTENT_TO_AGENT = {
     "lineage_check":    "search",
     "operations":       "operations",
     "governance":       "governance",
+    "validation":       "validation",
     "planning":         "planning",
     "coding":           "coding",
     "workflow":         "workflow",
