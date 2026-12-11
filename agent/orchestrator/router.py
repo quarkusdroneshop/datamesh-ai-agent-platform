@@ -27,13 +27,15 @@ _INTENT_PATTERNS: list[tuple[str, list[str]]] = [
         "実装して", "実装したい", "実装を.*(お願い|依頼)", "機能.*(追加して|実装)",
         "コード.*(修正|変更|書い|生成)", "テスト.*(書い|追加して|作成して)",
         "(プルリク|pull ?request).*(作|出)", "リファクタ", "specs/", "仕様.*実装",
+        "コミット(して|を作|してください)",
     ]),
-    # Workflow — ランブックに従った複数ステップの作業。単発の "再起動" 等は platform_ops のまま。
+    # Workflow — ランブックに従った複数ステップの作業と、承認付きの変更 (再起動・スケール)。
     ("workflow", [
         "ランブック", "runbook", "ワークフロー.*(実行|進め)",
         "環境.*(構築|払い出し)", "オンボーディング", "onboarding",
         "クラスタ.*移行", "移行.*(手順|作業)", "(障害|復旧).*(手順|対応.*実行)",
         "orders-up.*(停滞|止ま)",
+        "再起動", "スケール", "レプリカ.*(変更|増|減|にして)", "restart", "scale",
     ]),
     # Governance — 規約・ポリシーの検査 (読み取り専用)。"確認"/"チェック" 等の汎用語は
     # 他の意図に取られやすいため、ガバナンス固有の語との組み合わせに限定し、
@@ -108,14 +110,14 @@ _INTENT_PATTERNS: list[tuple[str, list[str]]] = [
     ("lineage_check", [
         "データの流れ", "上流", "下流", "lineage", "リネージ",
     ]),
-    # Platform Ops — OpenShift / Git / Filesystem 操作
-    ("platform_ops", [
-        "pod.*確認", "pod.*ログ", "デプロイ.*状態", "再起動",
-        "スケール", "レプリカ", "クラスター",
+    # Operations — 稼働状態の確認・原因の絞り込み (読み取り専用)。変更を伴う "再起動" / "スケール" は
+    # 承認付きの workflow、"コミット" は coding が担当するため、ここには含めない。
+    ("operations", [
+        "pod.*確認", "pod.*ログ", "デプロイ.*状態", "クラスター",
         "oc get", "kubectl", "deployment.*確認",
-        "ソース.*検索", "git.*ブランチ", "コミット",
+        "ソース.*検索", "git.*ブランチ",
         "ファイル.*読", "ファイル.*検索",
-        "logs?", "restart", "scale",
+        "logs?",
     ]),
 ]
 
@@ -128,7 +130,7 @@ _INTENT_TO_AGENT = {
     "data_search":      "search",
     "data_update":      "registration",
     "lineage_check":    "search",
-    "platform_ops":     "platform_ops",
+    "operations":       "operations",
     "governance":       "governance",
     "planning":         "planning",
     "coding":           "coding",

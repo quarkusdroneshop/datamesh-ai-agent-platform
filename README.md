@@ -33,13 +33,18 @@ OpenMetadata             Quarkus API
 | Schema Agent | `agent/schema_agent/` | OpenMetadata スキーマ/トピック登録、Kafka トピック作成・削除、GitHub 検索 | Kafka トピック作成・削除など実ブローカーへの書き込みを伴う操作 |
 | Search Agent | `agent/search_agent/` | データ資産検索、リネージ、データ品質メトリクス、顧客/BOM検索、会話履歴検索 | なし(読み取り専用) |
 | Registration Agent | `agent/registration_agent/` | 顧客/BOM の登録・検索・更新(Business API 経由) | `update_customer`, `register_bom` |
-| Platform Ops Agent | `agent/platform-ops-agent/` | OpenShift(Pod/Deployment/Route/複数サイト状態確認)、Git(検索/コミット/ブランチ作成)、Filesystem(読み取り/検索/書き込み) | `restart_deployment`, `scale_deployment`, `apply_manifest`, `git_commit`, `git_create_branch`, `write_file` |
+| Operations Agent | `agent/operations-agent/` | OpenShift(Pod/Deployment/Route/Event/ログ/複数サイト状態確認)、Git(検索/読み取り)、Filesystem(読み取り/検索)、必須設定の検査。**読み取り専用** | なし(変更は Workflow / Coding エージェントが承認付きで担当) |
+| Governance Agent | `agent/governance-agent/` | 必須設定(ConfigMap/Secret)の漏れ、catalog-info と Topology/Tekton アノテーション、仕様とテストの対応の検査。**読み取り専用** | なし |
+| Planning Agent | `agent/planning-agent/` | 曖昧な依頼を機能仕様(前提条件・事後条件・機能要件)のドラフトに整える。未決事項は `open_questions` に残す | `save_feature_spec_draft` |
+| Coding Agent | `agent/coding-agent/` | 仕様を検証してから実装・テスト。空欄や未決事項があれば質問を返す | `write_file`, `git_create_branch`, `git_commit` |
+| Workflow Agent | `agent/workflow-agent/` | `workflows/runbooks/` のランブックに従う手順実行と、完了条件の検証(Deployment の Ready、Connectivity Link の Policy) | `restart_deployment`, `scale_deployment`, `apply_manifest` |
 
 Chitchat(挨拶等)は `router.py` のキーワードパターンで最優先に検出し、LLM/Tool を介さず固定応答するノードに直接ルーティングする(ReAct ループによる無駄な往復を避けるため)。
 
-### 未接続の Platform Ops Agent
+### Platform Ops Agent から Operations Agent への整理
 
-`platform-ops-agent` は実装済みで `router.py` の意図分類にも `platform_ops` として登録されているが、**`agent/orchestrator/graph.py` の `StateGraph` にはまだノードとして追加されていない**。そのため現時点では `platform_ops` 意図にルーティングされても実行はされない。オーケストレーターへの組み込みが未完了。
+旧 `platform-ops-agent` は、グラフに接続されておらず(`platform_ops` 意図にルーティングされても実行されなかった)、書き込みツール(`restart_deployment` / `scale_deployment` / `apply_manifest` / `write_file` / `git_commit` / `git_create_branch`)が Workflow / Coding エージェントと重複していた。
+読み取りツールを `operations-agent` に移して**読み取り専用**でグラフに接続し、書き込みは承認付きの Workflow(クラスター変更)と Coding(コード変更)に一本化した。ルーターでは、状態確認(`operations`)と、変更を伴う「再起動・スケール」(`workflow`)、「コミット」(`coding`)に意図を分けている。
 
 ### 未実装のエージェント(ディレクトリのみ存在)
 
