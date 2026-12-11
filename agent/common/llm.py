@@ -72,7 +72,22 @@ def _claude_llm(max_tokens: int):
         from langchain_anthropic import ChatAnthropic
     except ImportError as e:  # pragma: no cover - 依存の入れ忘れ
         raise RuntimeError("langchain-anthropic がインストールされていません") from e
-    return ChatAnthropic(
+
+    from agent.common.external_llm import check_and_audit, messages_to_text
+
+    class GuardedChatAnthropic(ChatAnthropic):
+        """呼ぶたびに、送る内容 (ツールの結果を含む会話全体) を検査し、監査に残す (ADR-0007)。"""
+
+        def _generate(self, messages, *args, **kwargs):
+            try:
+                from agent.orchestrator import policy
+                actor = (policy.actor_var.get() or ("unknown", ()))[0]
+            except Exception:  # noqa: BLE001
+                actor = "unknown"
+            check_and_audit(messages_to_text(messages), actor=actor, model=self.model, purpose="coding")
+            return super()._generate(messages, *args, **kwargs)
+
+    return GuardedChatAnthropic(
         model=os.getenv("CODING_LLM_MODEL", CODING_DEFAULT_MODEL),
         api_key=key,
         temperature=0,

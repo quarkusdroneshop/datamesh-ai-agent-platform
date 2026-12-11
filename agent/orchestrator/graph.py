@@ -6,6 +6,7 @@ import structlog
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, StateGraph
 
+from agent.common.external_llm import ExternalLLMBlocked
 from agent.common.llm import coding_max_tokens, coding_uses_claude, get_llm, sum_tokens
 from agent.common.state import AgentState
 from agent.orchestrator import policy
@@ -566,6 +567,11 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
     for _ in range(_MAX_TOOL_ITERATIONS):
         try:
             ai_message = llm_with_tools.invoke(messages)
+        except ExternalLLMBlocked as e:
+            # 外部 LLM に送る内容に秘密情報があった (ADR-0007)。再試行も縮小もせず、理由を返して止める
+            log.warning("external_llm_blocked", node=agent_name)
+            new_messages.append(AIMessage(content=str(e)))
+            return new_messages
         except Exception as e:
             # NOTE: このターンで既にツール呼び出し等が進んでいた場合、コンテキスト長
             # 超過で例外を送出してすべて失うのではなく、まず出力トークン数(max_tokens)

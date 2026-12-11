@@ -15,6 +15,7 @@ import time
 
 import httpx
 
+from agent.common.external_llm import check_and_audit
 from tools.openshift.openshift_tools import _site_api_get
 
 SITES = {"asite": "A", "bsite": "B", "csite": "C"}
@@ -365,6 +366,8 @@ def _claude_ready() -> bool:
 
 
 def _chat_claude(prompt: str) -> dict:
+    # 送る前に、秘密情報・カード番号を検査し、監査に残す (ADR-0007)。見つかったら送らず、この判定は保留にする
+    check_and_audit(prompt, actor="watcher", model=CLAUDE_MODEL, purpose="watcher")
     r = httpx.post(
         "https://api.anthropic.com/v1/messages",
         headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"].strip(), "anthropic-version": "2023-06-01"},
