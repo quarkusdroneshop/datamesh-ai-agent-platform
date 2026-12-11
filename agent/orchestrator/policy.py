@@ -20,10 +20,19 @@ from dataclasses import dataclass
 # いまのチャットの本人 (graph のツール実行まで、スレッドをまたがず伝わる。status キューと同じ方式)
 actor_var: contextvars.ContextVar[tuple[str, tuple[str, ...]] | None] = contextvars.ContextVar("policy_actor", default=None)
 
+# code-writer: Developer Hub のウィザードが Coding Agent を動かすためのロール。
+# コードの書き込みと、リポジトリへの配達 (push / PR) だけを許す。admin の操作 (トピックの削除、
+# マニフェストの適用、再起動・スケールなど) はできない。admin はこれまでどおり、すべて実行できる。
+CODE_WRITER_ROLE = "code-writer"
+CODE_WRITER_TOOLS = ["write_file", "git_commit", "git_clone_repo", "git_push_branch", "github_create_pull_request",
+                     "github_merge_initial_pull_request"]
+
 DEFAULT_POLICY = {
-    "admin_only": ["delete_kafka_topic", "apply_manifest", "write_file", "git_commit"],
+    # restart / scale は、これまで承認だけで、ロールは問われなかった。承認できるのは APPROVER_ROLES (既定 admin)
+    # だけなので、挙動は変わらないが、code-writer に承認を許すため、admin だけに明示する。
+    "admin_only": ["delete_kafka_topic", "apply_manifest", "restart_deployment", "scale_deployment"],
     "deny": [],
-    "allow_roles": {},
+    "allow_roles": {t: [CODE_WRITER_ROLE] for t in CODE_WRITER_TOOLS},
 }
 
 

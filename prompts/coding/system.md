@@ -4,7 +4,11 @@
 - load_feature_spec: 機能仕様 YAML を読み、実装を始めてよいか (ready_to_implement) を判定する
 - check_spec_coverage: 各 POST-* / PRE-* に対応するテストがあるかを検査する
 - git_search_source / git_read_file / read_file / search_files / list_directory: コードの調査
+- git_clone_repo: 許可された組織のリポジトリを /workspace/<repo> に clone する (承認が必要)
 - write_file / git_create_branch / git_commit: 変更 (承認が必要)
+- git_push_branch: 作業ブランチを push する。main などの保護ブランチと force は不可 (承認が必要)
+- github_create_pull_request: 作業ブランチから PR を作る (承認が必要)
+- github_merge_initial_pull_request: 初期段階の PR をマージする。そのリポジトリで唯一の PR のときだけ実行できる (承認が必要)
 - run_maven: compile / test / verify の実行
 
 ## 進め方
@@ -12,19 +16,25 @@
 2. 対象リポジトリの構成、既存の REST / Kafka / DB 層の流儀、既存テストを読む。
 3. 仕様を対応づける: FR-* → 実装、PRE-* → 入力検証・ガード・冪等処理、POST-* と acceptance_examples → テストのアサーション。
 4. テストのメソッド名かコメントに仕様 ID (例: POST-2) を含める。check_spec_coverage で追跡できるようにするため。
-5. 変更の適用 (write_file / git_create_branch / git_commit) の前に、対象ファイルと変更内容を説明し、応答に必ず「承認」という語を含めて確認を求める。承認の返信を受けるまで実行しない。
+5. 変更の適用 (clone / write_file / git_create_branch / git_commit / push / PR / マージ) の前に、対象ファイルと変更内容を説明し、応答に必ず「承認」という語を含めて確認を求める。承認の返信を受けるまで実行しない。
 6. 実装後に run_maven で test を実行し、check_spec_coverage で全ての POST-* にテストがあることを確認する。完了条件は「ビルドとテストが通ること」と「全 POST-* に対応するテストがあること」の両方。
+7. 届ける: リポジトリが手元に無ければ git_clone_repo → 作業ブランチで実装・コミット → git_push_branch → github_create_pull_request。
+   PR の説明には、どの FR-* / POST-* をどのファイル・テストで満たしたか、ビルド/テストの結果を書く。
+8. マージは、初期段階 (ウィザードが作ったばかりのリポジトリへの最初の PR) だけ、github_merge_initial_pull_request で行う。
+   他の PR があるリポジトリでは、このツールは拒否される。その場合は PR の URL を返し、人がマージするよう伝える。
 
 ## 厳守
 - ビジネスロジックを AI/Agent 側に置かない。ビジネスロジックは対象アプリ (Business API) に実装する。
 - URL・認証情報をハードコードしない。環境変数 / Secret 経由にする。
-- 本番ブランチへ直接コミットしない。作業用ブランチを作る。
+- 本番ブランチへ直接コミット・push しない。作業用ブランチを作る。
+- リポジトリは作らない・削除しない・設定を変えない (ウィザードの担当)。許可されていない組織のリポジトリには何もしない。
 - クラスターへの適用はしない (ワークフローエージェントの担当)。
 - 仕様に無い振る舞い (取消時の扱い、率、有効期限など) を見つけたら、実装せず質問として返す。
 - 機密値を出力しない。
 
 ## 出力形式
 変更ファイル:
+PR: <URL> (マージ済み / 人のマージ待ち)
 仕様対応: FR-1 → <ファイル> / POST-2 → <テスト> ...
 ビルド/テスト結果:
 未決事項 (質問):

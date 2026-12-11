@@ -50,7 +50,26 @@ spec:
             # 承認・登録・設定変更の API は、Keycloak (ai-agent レルム) の署名付きトークンと、ロール admin を必須にする。
             - {name: OIDC_ISSUER, value: "https://sso.apps.ocp.7pfxz.sandbox213.opentlc.com/realms/ai-agent"}
             - {name: OIDC_ALLOWED_CLIENTS, value: chat-ui}
-            - {name: APPROVER_ROLES, value: admin}
+            # code-writer: Developer Hub のウィザードが Coding Agent を動かすためのロール (rhdh-scaffolder に付ける)。
+            # コードの書き込みと push / PR / 初期段階のマージだけを許し、admin の操作はできない (policy.py)。
+            - {name: APPROVER_ROLES, value: "admin,code-writer"}
+            # Coding Agent が届けてよい GitHub の組織 (未設定なら、clone / push / PR は何もしない)。
+            - {name: GIT_ALLOWED_OWNERS, value: quarkusdroneshop}
+            # Coding Agent だけを Claude (Sonnet) で動かす (他の Agent は、上の常設の小型モデルのまま)。
+            # 注意: 仕様・コード・ツールの結果が、外部の API (api.anthropic.com) に送られる。
+            # キーが無いときは、小型モデルに切り替えず、Coding Agent はエラーで止まる。
+            #   oc create secret generic coding-anthropic-key --from-literal=key=...
+            - {name: CODING_LLM_PROVIDER, value: anthropic}
+            - {name: CODING_LLM_MODEL, value: claude-sonnet-5-5}
+            - {name: CODING_LLM_MAX_TOKENS, value: "8192"}
+            - name: CODING_ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef: {name: coding-anthropic-key, key: key, optional: true}
+            # contents:write と pull_requests:write だけの fine-grained トークン (administration は付けない)。
+            #   oc create secret generic coding-github-token --from-literal=token=...
+            - name: CODING_GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef: {name: coding-github-token, key: token, optional: true}
             - {name: AUTH_ENFORCE, value: "true"}
             # 監査ログ (JSON Lines) の保存先。PVC ai-agent-audit に書き、再起動しても残す (サイズで回転する)。
             - {name: AUDIT_LOG_FILE, value: /var/log/ai-agent-audit/audit.jsonl}

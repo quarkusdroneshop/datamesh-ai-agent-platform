@@ -489,7 +489,10 @@ def approve(req: ApprovalRequest, request: Request):
         result = _graph.invoke(None, config=config)
         last_message = result["messages"][-1]
         reply = last_message.content if hasattr(last_message, "content") else str(last_message)
-        return {"thread_id": req.thread_id, "status": "approved", "reply": reply}
+        # 承認のあとに、さらに承認が必要な操作が続くことがある (clone → 変更 → push → PR → マージ など)。
+        # 呼び出し側 (Developer Hub のウィザード) が、承認を繰り返すかを判断できるように返す。
+        return {"thread_id": req.thread_id, "status": "approved", "reply": reply,
+                "requires_approval": bool(result.get("requires_approval", False))}
     except Exception as e:
         log.error("approval_resume_failed", error=str(e))
         raise HTTPException(500, f"承認後の実行エラー: {e!s}")

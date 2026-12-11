@@ -97,6 +97,26 @@ def check_input(text: str) -> Verdict:
     return v
 
 
+def scan_text(text: str) -> dict[str, int]:
+    """GUARDRAIL_MODE に関係なく、秘密情報・カード番号・個人情報 (メール・電話) を数える。種類 -> 件数。
+    外部の LLM API に送る前の検査 (agent.common.external_llm) が使う。一致した文字列そのものは返さない。"""
+    found: dict[str, int] = {}
+    if not text:
+        return found
+    for name, pat in _SECRETS:
+        n = len(pat.findall(text))
+        if n:
+            found[f"secret:{name}"] = n
+    cards = _cards(text)
+    if cards:
+        found["pii:card"] = len(cards)
+    for kind, pat in (("pii:email", _EMAIL), ("pii:phone", _PHONE_JP)):
+        n = len(pat.findall(text))
+        if n:
+            found[kind] = n
+    return found
+
+
 def redact_output(text: str) -> tuple[str, Verdict]:
     """返事から秘密情報とカード番号を伏せ字にする。monitor のときは、記録だけで本文は変えない。"""
     v = Verdict()

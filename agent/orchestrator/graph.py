@@ -6,7 +6,8 @@ import structlog
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, StateGraph
 
-from agent.common.llm import get_llm, sum_tokens
+from agent.common.external_llm import ExternalLLMBlocked
+from agent.common.llm import coding_max_tokens, coding_uses_claude, get_llm, sum_tokens
 from agent.common.state import AgentState
 from agent.orchestrator import policy
 from agent.orchestrator.audit import audit
@@ -546,7 +547,7 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
     tools, system_prompt = _SUBAGENT_CONFIGS[agent_name]
     tool_map = {t.name: t for t in tools}
     status_q = _status_queue_var.get()
-    llm_with_tools = get_llm(enable_thinking=enable_thinking, max_tokens=max_tokens).bind_tools(tools)
+    llm_with_tools = _agent_llm(agent_name, enable_thinking, max_tokens).bind_tools(tools)
 
     messages = [SystemMessage(content=system_prompt)] + list(input_messages)
     new_messages: list = []
@@ -566,6 +567,11 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
     for _ in range(_MAX_TOOL_ITERATIONS):
         try:
             ai_message = llm_with_tools.invoke(messages)
+        except ExternalLLMBlocked as e:
+            # 外部 LLM に送る内容に秘密情報があった (ADR-0007)。再試行も縮小もせず、理由を返して止める
+            log.warning("external_llm_blocked", node=agent_name)
+            new_messages.append(AIMessage(content=str(e)))
+            return new_messages
         except Exception as e:
             # NOTE: このターンで既にツール呼び出し等が進んでいた場合、コンテキスト長
             # 超過で例外を送出してすべて失うのではなく、まず出力トークン数(max_tokens)
@@ -596,7 +602,7 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
                 ))
                 return new_messages
             log.warning("context_length_retry", node=agent_name, safe_max_tokens=safe_max)
-            llm_with_tools = get_llm(enable_thinking=enable_thinking, max_tokens=safe_max).bind_tools(tools)
+            llm_with_tools = _agent_llm(agent_name, enable_thinking, safe_max).bind_tools(tools)
             try:
                 ai_message = llm_with_tools.invoke(messages)
             except Exception as e2:
@@ -613,6 +619,7 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
                     )
                 ))
                 return new_messages
+        _flatten_content(ai_message)
         tool_calls = getattr(ai_message, "tool_calls", None) or []
         if not tool_calls:
             ai_message = _continue_if_truncated(llm_with_tools, messages, ai_message, status_q)
@@ -931,8 +938,35 @@ def _invoke_subagent_ensured(
 _TOOL_AGENT_MAX_TOKENS_CAP = 2048
 
 
-def _clamp_tool_agent_max_tokens(requested_max_tokens: int) -> int:
+def _clamp_tool_agent_max_tokens(requested_max_tokens: int, agent_name: str = "") -> int:
+    # Coding Agent を Claude で動かすときは、ファイル全体を書けるよう、画面の設定とは別の上限を使う
+    if agent_name == "coding" and coding_uses_claude():
+        return coding_max_tokens()
     return min(requested_max_tokens, _TOOL_AGENT_MAX_TOKENS_CAP)
+
+
+def _flatten_content(message) -> None:
+    """Claude の応答は、本文がブロックの一覧 (text / tool_use) で返ることがある。以降の処理 (承認の判定、
+    表示、ガードレール) は文字列を前提にするので、text だけを連結して文字列にそろえる。
+    ツール呼び出しは message.tool_calls に残るので、失われない。"""
+    c = getattr(message, "content", None)
+    if isinstance(c, list):
+        message.content = "".join(
+            b if isinstance(b, str) else (b.get("text", "") if isinstance(b, dict) and b.get("type") == "text" else "")
+            for b in c
+        )
+
+
+def _llm_role(agent_name: str) -> str:
+    """サブエージェントが使うモデルの役割。coding だけが別 (CODING_LLM_PROVIDER で Claude に切り替えられる)。"""
+    return "coding" if agent_name == "coding" else "chat"
+
+
+def _agent_llm(agent_name: str, enable_thinking: bool, max_tokens: int):
+    """サブエージェント用の LLM。coding 以外は、従来どおりの呼び方 (role を渡さない) にする。"""
+    if _llm_role(agent_name) == "coding":
+        return get_llm(enable_thinking=enable_thinking, max_tokens=max_tokens, role="coding")
+    return get_llm(enable_thinking=enable_thinking, max_tokens=max_tokens)
 
 
 _WRITE_TOOL_NAMES_SCHEMA = {"create_kafka_topic", "delete_kafka_topic", "register_datamesh_app", "remove_datamesh_app"}
@@ -1111,7 +1145,7 @@ def _approval_agent_node(agent_name: str, state: AgentState) -> dict:
     new_messages = _invoke_subagent_ensured(
         agent_name,
         state.get("enable_thinking", False),
-        _clamp_tool_agent_max_tokens(state.get("max_tokens", 1024)),
+        _clamp_tool_agent_max_tokens(state.get("max_tokens", 1024), agent_name),
         input_messages,
     )
     last_content = new_messages[-1].content
