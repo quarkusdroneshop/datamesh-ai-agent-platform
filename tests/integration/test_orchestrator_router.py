@@ -98,3 +98,24 @@ def test_workflow_intent(text):
 ])
 def test_new_intents_do_not_shadow_existing(text, expected):
     assert classify_intent(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "リワードポイント付与の仕様を作って",
+    "仕様をまとめてください",
+    "要件を整理したい",
+    "事後条件を洗い出して",
+    "この機能の仕様のドラフトを作成して",
+])
+def test_planning_intent(text):
+    assert classify_intent(text) == "planning"
+    assert route_to_agent({"intent": "planning"}) == "planning"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("この仕様のテストを書いて", "coding"),
+    ("仕様を実装して", "coding"),
+    ("仕様のテストカバレッジを確認して", "governance"),
+])
+def test_planning_does_not_shadow_coding_or_governance(text, expected):
+    assert classify_intent(text) == expected

@@ -19,7 +19,7 @@ from agent.search_agent.agent import SEARCH_TOOLS
 from agent.search_agent.agent import SYSTEM_PROMPT as SEARCH_SYSTEM_PROMPT
 from tools.common.status import status_queue_var
 
-# NOTE: agent/governance-agent, workflow-agent, coding-agent はハイフン入りのディレクトリ名のため、
+# NOTE: agent/governance-agent, workflow-agent, planning-agent, coding-agent はハイフン入りのディレクトリ名のため、
 # 通常の import 文では読み込めない。importlib で読み込む。
 _governance = importlib.import_module("agent.governance-agent.agent")
 GOVERNANCE_TOOLS = _governance.GOVERNANCE_TOOLS
@@ -28,6 +28,10 @@ GOVERNANCE_SYSTEM_PROMPT = _governance.SYSTEM_PROMPT
 _workflow = importlib.import_module("agent.workflow-agent.agent")
 WORKFLOW_TOOLS = _workflow.WORKFLOW_TOOLS
 WORKFLOW_SYSTEM_PROMPT = _workflow.SYSTEM_PROMPT
+
+_planning = importlib.import_module("agent.planning-agent.agent")
+PLANNING_TOOLS = _planning.PLANNING_TOOLS
+PLANNING_SYSTEM_PROMPT = _planning.SYSTEM_PROMPT
 
 _coding = importlib.import_module("agent.coding-agent.agent")
 CODING_TOOLS = _coding.CODING_TOOLS
@@ -50,6 +54,7 @@ _SUBAGENT_CONFIGS = {
     "registration": (REGISTRATION_TOOLS, REGISTRATION_SYSTEM_PROMPT),
     "governance":   (GOVERNANCE_TOOLS, GOVERNANCE_SYSTEM_PROMPT),
     "workflow":     (WORKFLOW_TOOLS, WORKFLOW_SYSTEM_PROMPT),
+    "planning":     (PLANNING_TOOLS, PLANNING_SYSTEM_PROMPT),
     "coding":       (CODING_TOOLS, CODING_SYSTEM_PROMPT),
 }
 
@@ -1074,7 +1079,7 @@ def governance_agent_node(state: AgentState) -> dict:
 
 
 def _approval_agent_node(agent_name: str, state: AgentState) -> dict:
-    """変更系ツールを持ち、承認 (Human-in-the-Loop) を要するサブエージェント (workflow / coding) の共通ノード。
+    """変更系ツールを持ち、承認 (Human-in-the-Loop) を要するサブエージェント (workflow / planning / coding) の共通ノード。
 
     応答に「承認」という語が含まれる場合は確認待ちとして human_approval へ遷移する
     (registration / schema と同じ方式)。承認後は同じノードに戻って実行する。"""
@@ -1100,6 +1105,10 @@ def _approval_agent_node(agent_name: str, state: AgentState) -> dict:
 
 def workflow_agent_node(state: AgentState) -> dict:
     return _approval_agent_node("workflow", state)
+
+
+def planning_agent_node(state: AgentState) -> dict:
+    return _approval_agent_node("planning", state)
 
 
 def coding_agent_node(state: AgentState) -> dict:
@@ -1145,7 +1154,7 @@ def _route_after_approval(state: AgentState) -> str:
     # 新規にグラフが最初から実行され schema_agent_node が再度呼ばれるため
     # 気づかれにくかった)。
     active = state.get("active_agent")
-    if active in ("registration", "workflow", "coding"):
+    if active in ("registration", "workflow", "planning", "coding"):
         return f"{active}_agent"
     return "schema_agent"
 
@@ -1160,6 +1169,7 @@ def create_graph(checkpointer=None) -> object:
     graph.add_node("registration_agent", registration_agent_node)
     graph.add_node("governance_agent", governance_agent_node)
     graph.add_node("workflow_agent", workflow_agent_node)
+    graph.add_node("planning_agent", planning_agent_node)
     graph.add_node("coding_agent", coding_agent_node)
     graph.add_node("human_approval", human_approval_node)
 
@@ -1175,6 +1185,7 @@ def create_graph(checkpointer=None) -> object:
             "registration": "registration_agent",
             "governance":   "governance_agent",
             "workflow":     "workflow_agent",
+            "planning":     "planning_agent",
             "coding":       "coding_agent",
         },
     )
@@ -1201,7 +1212,7 @@ def create_graph(checkpointer=None) -> object:
         },
     )
 
-    for _name in ("workflow_agent", "coding_agent"):
+    for _name in ("workflow_agent", "planning_agent", "coding_agent"):
         graph.add_conditional_edges(
             _name,
             _check_approval,
@@ -1218,6 +1229,7 @@ def create_graph(checkpointer=None) -> object:
             "schema_agent":       "schema_agent",
             "registration_agent": "registration_agent",
             "workflow_agent":     "workflow_agent",
+            "planning_agent":     "planning_agent",
             "coding_agent":       "coding_agent",
         },
     )

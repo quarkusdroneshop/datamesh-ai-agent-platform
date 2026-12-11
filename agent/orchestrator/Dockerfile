@@ -44,6 +44,9 @@ ENV PATH=/app/.local/bin:$PATH
 COPY agent/    agent/
 COPY tools/    tools/
 COPY prompts/  prompts/
+# ランブック (workflow エージェント) と仕様の雛形 (planning エージェント) は実行時に読み込む
+COPY workflows/ workflows/
+COPY specs/     specs/
 
 # 非 root ユーザーで実行（OpenShift SCC 対応）
 RUN useradd -u 1001 -r -g 0 -m appuser && \

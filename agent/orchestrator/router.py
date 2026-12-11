@@ -13,6 +13,14 @@ _INTENT_PATTERNS: list[tuple[str, list[str]]] = [
         r"^hello[!.\s]*$", r"^hi[!.\s]*$", r"^hey[!.\s]*$",
         r"^ありがとう(ございます)?[!!。、\s]*$", r"^よろしく(お願いします)?[!!。、\s]*$",
     ]),
+    # Planning — 曖昧な依頼を、実装を始められる機能仕様のドラフトに整える。
+    # "仕様のテストを書いて" (coding) と区別するため、"仕様を作る/まとめる" 系の動詞に限定し、
+    # coding より先に判定する。
+    ("planning", [
+        "仕様を(書|作|まとめ|整理|起こ)", "仕様.*(ドラフト|下書き|作成して|作って)",
+        "要件.*(整理|まとめ|洗い出|定義)", "(前提|事後)条件.*(作|考|洗い出|整理)",
+        "機能.*(企画|計画|設計)", "(計画|プラン).*(作|立|考)", "ドラフト", "要件定義",
+    ]),
     # Coding — 仕様からの実装・テスト追加。governance の "仕様.*テスト" より先に判定する
     # ("仕様のテストを書いて" は実装依頼、"仕様のテストカバレッジを確認" は検査依頼)。
     ("coding", [
@@ -122,6 +130,7 @@ _INTENT_TO_AGENT = {
     "lineage_check":    "search",
     "platform_ops":     "platform_ops",
     "governance":       "governance",
+    "planning":         "planning",
     "coding":           "coding",
     "workflow":         "workflow",
     "unknown":          "search",

@@ -258,6 +258,7 @@ _NODE_STATUS_LABELS = {
     "registration_agent": "登録処理を実行しています...",
     "governance_agent":   "規約・ポリシーを検査しています...",
     "workflow_agent":     "手順を確認・実行しています...",
+    "planning_agent":     "仕様のドラフトを作成しています...",
     "coding_agent":       "仕様とコードを確認しています...",
     "human_approval":     "承認を待っています...",
 }
@@ -278,6 +279,7 @@ _INTENT_LABELS = {
     "platform_ops":    "プラットフォーム操作",
     "governance":     "ガバナンス検査",
     "workflow":        "ワークフロー実行",
+    "planning":        "仕様のドラフト作成",
     "coding":          "コーディング",
     "unknown":         "判定不能(検索エージェントへフォールバック)",
 }

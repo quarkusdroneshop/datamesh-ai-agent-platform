@@ -1,0 +1,40 @@
+# 機能仕様の雛形。Planning エージェントがドラフトを作る際の構造で、coding エージェントの入力になる。
+# 値は "<...>" のままにせず、決められない点は open_questions に書く (仮定で埋めない)。
+# テストのメソッド名かコメントに仕様 ID (FR-1, PRE-1, POST-1 ...) を含めると、
+# governance エージェントが、各事後条件に対応するテストがあるかを検査できる。
+
+feature: "<機能名 (英小文字・数字・ハイフン)>"
+target_service: "<対象サービス (例: quarkusdroneshop-counter)>"
+summary: "<1〜2 行で目的>"
+
+functional_requirements:
+  - id: FR-1
+    text: "<何を実現するか>"
+
+preconditions:
+  - id: PRE-1
+    text: "<処理を始めてよい状態>"
+    on_violation: "<拒否 / 破棄して DLQ / 何もせず正常終了 (冪等) など>"
+
+postconditions:
+  - id: POST-1
+    text: "<処理後に必ず成り立つ状態>"
+
+invariants:
+  - "<常に成り立つこと (例: 残高は負にならない)>"
+
+acceptance_examples:
+  - given: "<初期状態>"
+    when: "<操作 / イベント>"
+    then: "<結果>"
+
+non_functional:
+  performance: "<目標。無ければ「なし」>"
+  security: "<認可・個人情報の扱い>"
+  observability: "<ログ・メトリクス>"
+
+contracts:
+  events: "<変更する Kafka トピック/スキーマ。無ければ「なし」>"
+  apis: "<追加/変更する REST API。無ければ「なし」>"
+
+open_questions: []
