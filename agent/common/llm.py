@@ -39,6 +39,47 @@ def _endpoint(role: str) -> tuple[str, str, str]:
     return base, model, key
 
 
+# ─── Coding Agent だけを Claude (Sonnet) で動かす ────────────────────────────
+# 既定は、他の Agent と同じ常設の小型モデル。CODING_LLM_PROVIDER=anthropic にしたときだけ、
+# Coding Agent (role="coding") が Claude API を使う。他の Agent には影響しない。
+# 注意: 仕様・リポジトリのコード・ツールの結果が、外部の API (api.anthropic.com) に送られる。
+CODING_DEFAULT_MODEL = "claude-sonnet-5-5"
+CODING_DEFAULT_MAX_TOKENS = 8192
+
+
+def coding_llm_provider() -> str:
+    return os.getenv("CODING_LLM_PROVIDER", "").strip().lower()
+
+
+def coding_uses_claude() -> bool:
+    return coding_llm_provider() == "anthropic"
+
+
+def coding_max_tokens() -> int:
+    try:
+        return max(1024, int(os.getenv("CODING_LLM_MAX_TOKENS", str(CODING_DEFAULT_MAX_TOKENS))))
+    except ValueError:
+        return CODING_DEFAULT_MAX_TOKENS
+
+
+def _claude_llm(max_tokens: int):
+    """Coding 用の Claude。キーが無いときは、小型モデルへ黙って切り替えず、エラーにする
+    (品質の低いコードが、そのまま PR・マージまで進むのを防ぐ)。"""
+    key = os.getenv("CODING_ANTHROPIC_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("CODING_LLM_PROVIDER=anthropic ですが、CODING_ANTHROPIC_API_KEY が未設定です")
+    try:
+        from langchain_anthropic import ChatAnthropic
+    except ImportError as e:  # pragma: no cover - 依存の入れ忘れ
+        raise RuntimeError("langchain-anthropic がインストールされていません") from e
+    return ChatAnthropic(
+        model=os.getenv("CODING_LLM_MODEL", CODING_DEFAULT_MODEL),
+        api_key=key,
+        temperature=0,
+        max_tokens=max_tokens,
+    )
+
+
 def _is_deepseek(base_url: str | None = None) -> bool:
     return "deepseek" in (base_url if base_url is not None else os.environ.get("VLLM_BASE_URL", "")).lower()
 
@@ -62,9 +103,12 @@ def get_llm(
     enable_thinking: bool = False,
     max_tokens: int = 1024,
     role: str = "chat",
-) -> ChatOpenAI:
+) -> "ChatOpenAI":
     # 呼び出し元の値に関わらず、入力側の余地がゼロにならないよう安全上限で
     # クランプする(MAX_TOKENS_LEVELS 以外の経路から呼ばれる場合の防御)。
+    if role == "coding" and coding_uses_claude():
+        return _claude_llm(max_tokens)      # 小型モデルの文脈長の上限は、Claude には当てはまらない
+    role = "chat" if role == "coding" else role
     max_tokens = min(max_tokens, MODEL_MAX_LEN - INPUT_HEADROOM_TOKENS)
     # NOTE: 以前は @lru_cache で ChatOpenAI インスタンス(と内部のhttpxコネクション
     # プール)を使い回していたが、LangGraph のグラフ実行(checkpointerの有無を問わず

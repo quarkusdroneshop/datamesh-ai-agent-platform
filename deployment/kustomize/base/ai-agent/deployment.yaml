@@ -55,6 +55,16 @@ spec:
             - {name: APPROVER_ROLES, value: "admin,code-writer"}
             # Coding Agent が届けてよい GitHub の組織 (未設定なら、clone / push / PR は何もしない)。
             - {name: GIT_ALLOWED_OWNERS, value: quarkusdroneshop}
+            # Coding Agent だけを Claude (Sonnet) で動かす (他の Agent は、上の常設の小型モデルのまま)。
+            # 注意: 仕様・コード・ツールの結果が、外部の API (api.anthropic.com) に送られる。
+            # キーが無いときは、小型モデルに切り替えず、Coding Agent はエラーで止まる。
+            #   oc create secret generic coding-anthropic-key --from-literal=key=...
+            - {name: CODING_LLM_PROVIDER, value: anthropic}
+            - {name: CODING_LLM_MODEL, value: claude-sonnet-5-5}
+            - {name: CODING_LLM_MAX_TOKENS, value: "8192"}
+            - name: CODING_ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef: {name: coding-anthropic-key, key: key, optional: true}
             # contents:write と pull_requests:write だけの fine-grained トークン (administration は付けない)。
             #   oc create secret generic coding-github-token --from-literal=token=...
             - name: CODING_GITHUB_TOKEN
