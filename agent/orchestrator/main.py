@@ -161,6 +161,10 @@ def _verified_claims(request: Request) -> dict | None:
         key = _jwks_client().get_signing_key_from_jwt(token).key
         claims = jwt.decode(token, key, algorithms=["RS256"], issuer=issuer, options={"verify_aud": False})
         allowed = [c for c in os.getenv("OIDC_ALLOWED_CLIENTS", "chat-ui").split(",") if c]
+        # サービス間の呼び出し (Developer Hub のスキャフォルダなど。client credentials のサービスアカウント)。
+        # マニフェスト側の OIDC_ALLOWED_CLIENTS (ArgoCD 管理) を変えずに許可できるよう、別の変数・既定値で持つ。
+        if allowed:
+            allowed += [c for c in os.getenv("OIDC_SERVICE_CLIENTS", "rhdh-scaffolder").split(",") if c]
         if allowed and claims.get("azp") not in allowed:
             return None
         return claims

@@ -357,7 +357,12 @@ def list_managed_kafka_topics(service_name: str) -> dict:
             "success": False,
         }
 
+    # 一覧は読み取りだけなので、MM2 の一時停止用トークン (書き込み権限あり。無ければ未設定) が無くても、
+    # 読み取り専用の <SITE>_K8S_API_SERVER / <SITE>_K8S_TOKEN (view 権限) で取得する
     config = _mm2_api_config(site)
+    if config is None:
+        k = os.environ.get(f"{site.upper()}_K8S_API_SERVER", "").strip(), os.environ.get(f"{site.upper()}_K8S_TOKEN", "").strip()
+        config = k if all(k) else None
     if config is None:
         return {"error": "K8s API 認証情報が未設定のため、Managedトピック一覧を取得できません", "success": False}
 
