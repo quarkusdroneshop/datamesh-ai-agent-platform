@@ -86,7 +86,20 @@ def test_policy_uses_actor_roles():
     assert policy.authorize("write_file").allowed
     policy.set_actor("bob", ["viewer"])
     d = policy.authorize("write_file")
-    assert not d.allowed and d.rule == "admin_only"
+    assert not d.allowed and d.rule == "allow_roles"      # write_file は code-writer (または admin) だけ
+
+
+def test_code_writer_role_scope():
+    """ウィザード用の code-writer は、コードの書き込みと配達だけ。admin の操作はできない。"""
+    cw = ["code-writer"]
+    for t in ("write_file", "git_commit", "git_clone_repo", "git_push_branch", "github_create_pull_request",
+              "github_merge_initial_pull_request"):
+        assert policy.authorize(t, cw).allowed, t
+        assert policy.authorize(t, ["admin"]).allowed, t
+        assert not policy.authorize(t, ["viewer"]).allowed, t
+    for t in ("delete_kafka_topic", "apply_manifest", "restart_deployment", "scale_deployment"):
+        assert not policy.authorize(t, cw).allowed, t
+        assert policy.authorize(t, ["admin"]).allowed, t
 
 
 def test_policy_file_overrides(tmp_path, monkeypatch):
