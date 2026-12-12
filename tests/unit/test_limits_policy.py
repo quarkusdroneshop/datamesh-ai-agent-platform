@@ -15,7 +15,8 @@ def _clean(monkeypatch):
 
 
 def test_rate_limit_per_minute(monkeypatch):
-    monkeypatch.setenv("LIMIT_REQ_PER_MIN", "3"); monkeypatch.setenv("LIMIT_CONCURRENT", "0")
+    monkeypatch.setenv("LIMIT_REQ_PER_MIN", "3")
+    monkeypatch.setenv("LIMIT_CONCURRENT", "0")
     for i in range(3):
         assert limits.acquire("u", ["viewer"], now=100.0 + i).allowed
         limits.release("u")
@@ -25,7 +26,8 @@ def test_rate_limit_per_minute(monkeypatch):
 
 
 def test_concurrent_limit_and_release(monkeypatch):
-    monkeypatch.setenv("LIMIT_CONCURRENT", "2"); monkeypatch.setenv("LIMIT_REQ_PER_MIN", "0")
+    monkeypatch.setenv("LIMIT_CONCURRENT", "2")
+    monkeypatch.setenv("LIMIT_REQ_PER_MIN", "0")
     assert limits.acquire("u", [], now=1.0).allowed and limits.acquire("u", [], now=2.0).allowed
     assert limits.acquire("u", [], now=3.0).code == "concurrent"
     limits.release("u")
@@ -33,15 +35,18 @@ def test_concurrent_limit_and_release(monkeypatch):
 
 
 def test_stale_active_expires(monkeypatch):
-    monkeypatch.setenv("LIMIT_CONCURRENT", "1"); monkeypatch.setenv("LIMIT_REQ_PER_MIN", "0")
+    monkeypatch.setenv("LIMIT_CONCURRENT", "1")
+    monkeypatch.setenv("LIMIT_REQ_PER_MIN", "0")
     assert limits.acquire("u", [], now=0.0).allowed          # release されない (接続断)
     assert not limits.acquire("u", [], now=10.0).allowed
     assert limits.acquire("u", [], now=700.0).allowed        # 10 分たてば、数えない
 
 
 def test_daily_token_budget(monkeypatch):
-    monkeypatch.setenv("LIMIT_TOKENS_PER_DAY", "1000"); monkeypatch.setenv("LIMIT_REQ_PER_MIN", "0")
-    assert limits.acquire("u", []).allowed; limits.release("u")
+    monkeypatch.setenv("LIMIT_TOKENS_PER_DAY", "1000")
+    monkeypatch.setenv("LIMIT_REQ_PER_MIN", "0")
+    assert limits.acquire("u", []).allowed
+    limits.release("u")
     limits.add_tokens("u", 1200)
     v = limits.acquire("u", [])
     assert not v.allowed and v.code == "tokens"
@@ -58,7 +63,8 @@ def test_admin_exempt_and_off(monkeypatch):
 
 
 def test_monitor_mode_lets_through_but_reports(monkeypatch):
-    monkeypatch.setenv("LIMIT_MODE", "monitor"); monkeypatch.setenv("LIMIT_REQ_PER_MIN", "1")
+    monkeypatch.setenv("LIMIT_MODE", "monitor")
+    monkeypatch.setenv("LIMIT_REQ_PER_MIN", "1")
     assert limits.acquire("u", [], now=1.0).code == ""
     v = limits.acquire("u", [], now=2.0)
     assert v.allowed and v.code == "rate"
@@ -114,7 +120,8 @@ def test_policy_file_overrides(tmp_path, monkeypatch):
 
 
 def test_policy_bad_file_falls_back(tmp_path, monkeypatch):
-    f = tmp_path / "p.json"; f.write_text("{not json")
+    f = tmp_path / "p.json"
+    f.write_text("{not json")
     monkeypatch.setenv("POLICY_FILE", str(f))
     assert not policy.authorize("apply_manifest", ["viewer"]).allowed
 

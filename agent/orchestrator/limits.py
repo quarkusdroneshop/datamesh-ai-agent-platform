@@ -174,4 +174,6 @@ def snapshot(user: str) -> dict:
 
 def reset() -> None:  # テスト用
     with _LOCK:
-        _REQS.clear(); _ACTIVE.clear(); _TOKENS.clear()
+        _REQS.clear()
+        _ACTIVE.clear()
+        _TOKENS.clear()

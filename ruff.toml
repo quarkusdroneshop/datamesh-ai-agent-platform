@@ -6,3 +6,8 @@
 # 変換するには broad な `except Exception` が必要であり、これは意図的な設計であって
 # 個別に narrow な except へ書き換えるべきバグではない。
 ignore = ["BLE001"]
+
+[lint.per-file-ignores]
+# main.py は load_dotenv() を他の import より先に実行して .env を読み込む必要があり、
+# その後の import が E402 になる。意図的な構成なので、このファイルだけ許可する。
+"agent/orchestrator/main.py" = ["E402"]

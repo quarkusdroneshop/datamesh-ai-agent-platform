@@ -449,10 +449,13 @@ def _glossary_terms() -> str:
                     lines.append(f"- {name}" + (f" ({t['displayName']})" if t.get("displayName") and t["displayName"] != name else "") + f": {desc}")
             out, n = "", 0
             for ln in lines:                       # 行単位で上限まで入れる (途中で切れた行を作らない)
-                if len(out) + len(ln) + 1 > 14000: break
-                out += ln + "\n"; n += 1
+                if len(out) + len(ln) + 1 > 14000:
+                    break
+                out += ln + "\n"
+                n += 1
             out = out.rstrip("\n")
-            if n < len(lines): log(f"用語集が長いため {n}/{len(lines)} 件だけ AI に渡します")
+            if n < len(lines):
+                log(f"用語集が長いため {n}/{len(lines)} 件だけ AI に渡します")
             log(f"用語集 {len(lines)} 件を読み込みました")
     except Exception as e:  # noqa: BLE001
         log(f"用語集を読めませんでした (用語の対応づけなしで続けます): {str(e)[:80]}")
@@ -478,7 +481,9 @@ def _past_decisions(event: dict, per: int = 3) -> str:
     picked = (same + [p for p in done if p not in same])[:per * 2]
     lines = []
     for p in picked:
-        d = p["decision"]; ev = p["event"]; ll = d.get("llm") or {}
+        d = p["decision"]
+        ev = p["event"]
+        ll = d.get("llm") or {}
         fin = ll.get("final") or p.get("llm") or {}
         how = {"approved": "承認", "rejected": "却下"}[p["status"]]
         if p["status"] == "approved" and ll.get("outcome") == "edited":

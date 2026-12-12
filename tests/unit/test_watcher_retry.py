@@ -66,8 +66,10 @@ def test_open_proposal_titles_retries(monkeypatch):
     seq = [httpx.ConnectError("refused"), _Resp(200, {"proposals": [{"title": "a", "status": "open"}, {"title": "b", "status": "approved"}]})]
     n = []
     def fake_get(*a, **k):
-        n.append(1); o = seq[min(len(n) - 1, 1)]
-        if isinstance(o, Exception): raise o
+        n.append(1)
+        o = seq[min(len(n) - 1, 1)]
+        if isinstance(o, Exception):
+            raise o
         return o
     monkeypatch.setattr(W.httpx, "get", fake_get)
     assert W.open_proposal_titles() == ["a"]
