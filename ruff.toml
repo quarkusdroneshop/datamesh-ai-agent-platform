@@ -6,6 +6,10 @@
 # 変換するには broad な `except Exception` が必要であり、これは意図的な設計であって
 # 個別に narrow な except へ書き換えるべきバグではない。
 ignore = ["BLE001"]
+# 検査する規則を明示して固定する。lint タスクは `pip install ruff` で最新版を入れるため、
+# 既定の規則セットが ruff の更新で広がると (0.17 で 111 件が新規に違反扱いになった)、
+# コードを変えていなくても CI が突然落ちる。構文・import・未定義名・基本的な書式のみを見る。
+select = ["E4", "E7", "E9", "F"]
 
 [lint.per-file-ignores]
 # main.py は load_dotenv() を他の import より先に実行して .env を読み込む必要があり、
