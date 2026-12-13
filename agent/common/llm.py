@@ -1,4 +1,6 @@
 import os
+import time
+import urllib.request
 
 from langchain_core.messages import BaseMessage
 from langchain_openai import ChatOpenAI
@@ -26,6 +28,55 @@ MAX_TOKENS_LEVELS = {
 DEFAULT_MAX_TOKENS_LEVEL = "low"
 
 
+# ─── Chat は、応答する大型モデルがあれば、それを優先して使う ──────────────────────
+# 優先順: (1) Qwen4 = LLM_CODING_BASE_URL / LLM_CODING_MODEL
+#         (2) Qwen3 = LLM_CHAT_ALT_BASE_URL / LLM_CHAT_ALT_MODEL
+#         (3) 常設の小型モデル (LLM_CHAT_* / VLLM_*)
+# 各候補は /models に 1.5 秒以内に応答があるときだけ使う。確認結果は LLM_PREFER_TTL 秒 (既定 10) 使い回す。
+# LLM_CHAT_PREFER_CODING=0 で (1)(2) とも無効 (常に小型モデル)。
+_prefer_cache: dict = {}
+
+
+def _candidates() -> list[tuple[str, str, str]]:
+    key = os.getenv("VLLM_API_KEY", "not-needed")
+    out = []
+    for bu, mo, ak in (("LLM_CODING_BASE_URL", "LLM_CODING_MODEL", "LLM_CODING_API_KEY"),
+                       ("LLM_CHAT_ALT_BASE_URL", "LLM_CHAT_ALT_MODEL", "LLM_CHAT_ALT_API_KEY")):
+        base, model = os.getenv(bu, "").strip().rstrip("/"), os.getenv(mo, "").strip()
+        if base and model:
+            out.append((base, model, os.getenv(ak) or key))
+    return out
+
+
+def _alive(base: str, key: str) -> bool:
+    now = time.monotonic()
+    c = _prefer_cache.get(base)
+    if c and now - c[0] < float(os.getenv("LLM_PREFER_TTL", "10")):
+        return c[1]
+    try:
+        with urllib.request.urlopen(urllib.request.Request(base + "/models", headers={"Authorization": "Bearer " + key}), timeout=1.5) as r:
+            ok = r.status == 200
+    except Exception:
+        ok = False
+    _prefer_cache[base] = (now, ok)
+    return ok
+
+
+def _preferred_chat() -> tuple[str, str, str] | None:
+    if os.getenv("LLM_CHAT_PREFER_CODING", "1").strip().lower() in ("0", "false", "no", ""):
+        return None
+    for base, model, key in _candidates():
+        if _alive(base, key):
+            return base, model, key
+    return None
+
+
+def active_chat_model() -> str:
+    """画面の「利用モデル」表示用。実際に chat が使うモデル名を返す。"""
+    p = _preferred_chat()
+    return p[1] if p else (os.getenv("LLM_CHAT_MODEL") or os.getenv("VLLM_MODEL", ""))
+
+
 def _endpoint(role: str) -> tuple[str, str, str]:
     """役割ごとの (base_url, model, api_key)。
     role="chat": 普段使い (Chat の応答・ツール呼び出し)。常設の小型モデルを想定。
@@ -44,6 +95,10 @@ def _endpoint(role: str) -> tuple[str, str, str]:
             key = os.getenv("LLM_CODING_API_KEY") or os.getenv("VLLM_API_KEY", "not-needed")
             return base, model, key
         role = "chat"
+    if role == "chat":
+        p = _preferred_chat()
+        if p:
+            return p
     prefix = "LLM_ANALYSIS_" if role == "analysis" else "LLM_CHAT_"
     base = os.getenv(prefix + "BASE_URL") or (os.getenv("LLM_CHAT_BASE_URL") if role == "analysis" else None) or os.environ["VLLM_BASE_URL"]
     model = os.getenv(prefix + "MODEL") or (os.getenv("LLM_CHAT_MODEL") if role == "analysis" else None) or os.environ["VLLM_MODEL"]

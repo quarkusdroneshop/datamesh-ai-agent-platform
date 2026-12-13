@@ -218,7 +218,8 @@ class ApprovalRequest(BaseModel):
 def active_model():
     """Chat が実際に使っているモデル名(画面の「利用モデル」表示用)。
     ConfigMap の固定値ではなく、いま有効な設定(LLM_CHAT_MODEL、無ければ VLLM_MODEL)を返す。"""
-    return {"chat": os.getenv("LLM_CHAT_MODEL") or os.getenv("VLLM_MODEL", ""),
+    from agent.common.llm import active_chat_model
+    return {"chat": active_chat_model(),
             "analysis": os.getenv("LLM_ANALYSIS_MODEL") or os.getenv("VLLM_DEPLOYMENT", "")}
 
 
