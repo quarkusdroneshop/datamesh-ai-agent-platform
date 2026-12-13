@@ -25,7 +25,8 @@ def fake_anthropic(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def base_env(monkeypatch):
-    for k in ("CODING_LLM_PROVIDER", "CODING_LLM_MODEL", "CODING_LLM_MAX_TOKENS", "CODING_ANTHROPIC_API_KEY"):
+    for k in ("CODING_LLM_PROVIDER", "CODING_LLM_MODEL", "CODING_LLM_MAX_TOKENS", "CODING_ANTHROPIC_API_KEY",
+              "LLM_CODING_BASE_URL", "LLM_CODING_MODEL", "LLM_CODING_API_KEY", "LLM_CODING_MAX_LEN"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("LLM_CHAT_BASE_URL", "http://small:8080/v1")
     monkeypatch.setenv("LLM_CHAT_MODEL", "gemma4-e2b")
@@ -100,3 +101,49 @@ def test_flatten_content_blocks():
     s = AIMessage(content="そのまま")
     G._flatten_content(s)
     assert s.content == "そのまま"
+
+
+# ─── Coding Agent 専用の vLLM (例: Qwen4)。外部には送らない ──────────────────────
+
+def test_coding_uses_dedicated_vllm_when_configured(monkeypatch):
+    monkeypatch.setenv("LLM_CODING_BASE_URL", "http://qwen4:8000/v1")
+    monkeypatch.setenv("LLM_CODING_MODEL", "qwen4-35b-a3b")
+    m = L.get_llm(role="coding")
+    assert m.model_name == "qwen4-35b-a3b"
+    assert str(m.openai_api_base).startswith("http://qwen4:8000")
+    assert not L.coding_uses_claude()
+
+
+def test_dedicated_vllm_does_not_change_other_roles(monkeypatch):
+    monkeypatch.setenv("LLM_CODING_BASE_URL", "http://qwen4:8000/v1")
+    monkeypatch.setenv("LLM_CODING_MODEL", "qwen4-35b-a3b")
+    assert L.get_llm(role="chat").model_name == "gemma4-e2b"
+    assert L.get_llm().model_name == "gemma4-e2b"
+    assert L.get_llm(role="analysis").model_name == "gemma4-e2b"
+
+
+def test_dedicated_vllm_requires_model_name(monkeypatch):
+    # モデル名が無いまま、別のエンドポイントへ送らない
+    monkeypatch.setenv("LLM_CODING_BASE_URL", "http://qwen4:8000/v1")
+    with pytest.raises(RuntimeError, match="LLM_CODING_MODEL"):
+        L.get_llm(role="coding")
+
+
+def test_claude_provider_still_wins_over_dedicated_vllm(monkeypatch, fake_anthropic):
+    # 両方を設定した場合は、明示の CODING_LLM_PROVIDER=anthropic が優先される (従来の動作を壊さない)
+    monkeypatch.setenv("CODING_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("CODING_ANTHROPIC_API_KEY", "k")
+    monkeypatch.setenv("LLM_CODING_BASE_URL", "http://qwen4:8000/v1")
+    monkeypatch.setenv("LLM_CODING_MODEL", "qwen4-35b-a3b")
+    assert L.get_llm(role="coding").kw["model"] == "claude-sonnet-5-5"
+
+
+def test_dedicated_vllm_uses_its_own_context_length(monkeypatch):
+    # chat の文脈長 (小型モデルの 16384 など) で、Qwen4 (65536) の出力を削らない。専用の設定が無ければ従来どおり
+    monkeypatch.setattr(L, "MODEL_MAX_LEN", 16384)
+    monkeypatch.setenv("LLM_CODING_BASE_URL", "http://qwen4:8000/v1")
+    monkeypatch.setenv("LLM_CODING_MODEL", "qwen4-35b-a3b")
+    assert L.get_llm(role="coding", max_tokens=30000).max_tokens == 16384 - L.INPUT_HEADROOM_TOKENS
+    monkeypatch.setenv("LLM_CODING_MAX_LEN", "65536")
+    assert L.get_llm(role="coding", max_tokens=30000).max_tokens == 30000
+    assert L.get_llm(role="chat", max_tokens=30000).max_tokens == 16384 - L.INPUT_HEADROOM_TOKENS

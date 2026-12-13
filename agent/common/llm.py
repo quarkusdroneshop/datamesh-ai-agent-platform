@@ -32,6 +32,18 @@ def _endpoint(role: str) -> tuple[str, str, str]:
         LLM_CHAT_BASE_URL / LLM_CHAT_MODEL / LLM_CHAT_API_KEY。未設定なら VLLM_* に戻る(従来どおり)。
     role="analysis": アプリ解析など、必要なときだけ起動する大型モデルを想定。
         LLM_ANALYSIS_* 。未設定なら chat と同じになる。"""
+    if role == "coding":
+        # Coding Agent 専用の vLLM (例: Qwen4)。LLM_CODING_BASE_URL があるときだけ、そちらを使う。
+        # 無ければ、従来どおり chat と同じ (小型モデル)。モデル名が無いまま別のエンドポイントへ送ると、
+        # 想定外のモデルで動いてしまうため、モデル名は必須にする。
+        base = os.getenv("LLM_CODING_BASE_URL", "").strip()
+        if base:
+            model = os.getenv("LLM_CODING_MODEL", "").strip()
+            if not model:
+                raise RuntimeError("LLM_CODING_BASE_URL が設定されていますが、LLM_CODING_MODEL が未設定です")
+            key = os.getenv("LLM_CODING_API_KEY") or os.getenv("VLLM_API_KEY", "not-needed")
+            return base, model, key
+        role = "chat"
     prefix = "LLM_ANALYSIS_" if role == "analysis" else "LLM_CHAT_"
     base = os.getenv(prefix + "BASE_URL") or (os.getenv("LLM_CHAT_BASE_URL") if role == "analysis" else None) or os.environ["VLLM_BASE_URL"]
     model = os.getenv(prefix + "MODEL") or (os.getenv("LLM_CHAT_MODEL") if role == "analysis" else None) or os.environ["VLLM_MODEL"]
@@ -53,6 +65,14 @@ def coding_llm_provider() -> str:
 
 def coding_uses_claude() -> bool:
     return coding_llm_provider() == "anthropic"
+
+
+def coding_max_len() -> int:
+    """Coding 専用の vLLM の --max-model-len (Qwen4 は 65536)。未設定なら、chat と同じ LLM_MAX_LEN。"""
+    try:
+        return max(INPUT_HEADROOM_TOKENS + 1024, int(os.getenv("LLM_CODING_MAX_LEN", str(MODEL_MAX_LEN))))
+    except ValueError:
+        return MODEL_MAX_LEN
 
 
 def coding_max_tokens() -> int:
@@ -123,8 +143,9 @@ def get_llm(
     # クランプする(MAX_TOKENS_LEVELS 以外の経路から呼ばれる場合の防御)。
     if role == "coding" and coding_uses_claude():
         return _claude_llm(max_tokens)      # 小型モデルの文脈長の上限は、Claude には当てはまらない
-    role = "chat" if role == "coding" else role
-    max_tokens = min(max_tokens, MODEL_MAX_LEN - INPUT_HEADROOM_TOKENS)
+    # coding は _endpoint が、専用の vLLM か chat かを決める。文脈長は、専用の vLLM のときだけ別の値 (LLM_CODING_MAX_LEN)。
+    max_len = coding_max_len() if role == "coding" and os.getenv("LLM_CODING_BASE_URL", "").strip() else MODEL_MAX_LEN
+    max_tokens = min(max_tokens, max_len - INPUT_HEADROOM_TOKENS)
     # NOTE: 以前は @lru_cache で ChatOpenAI インスタンス(と内部のhttpxコネクション
     # プール)を使い回していたが、LangGraph のグラフ実行(checkpointerの有無を問わず
     # StateGraph.stream() 経由でノード関数を呼ぶ場合)内で同一クライアントを共有すると、
