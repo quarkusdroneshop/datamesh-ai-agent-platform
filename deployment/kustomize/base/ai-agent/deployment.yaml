@@ -232,6 +232,8 @@ spec:
                   optional: true
           volumeMounts:
             - {name: audit, mountPath: /var/log/ai-agent-audit}
+            # Coding Agent の作業ディレクトリ (git_clone_repo の clone 先)。Pod が作り直されると消える (成果物は PR に出す)。
+            - {name: workspace, mountPath: /workspace}
           resources:
             requests:
               cpu: "500m"
@@ -260,6 +262,8 @@ spec:
       volumes:
         - name: audit
           persistentVolumeClaim: {claimName: ai-agent-audit}
+        - name: workspace
+          emptyDir: {sizeLimit: 5Gi}
       terminationGracePeriodSeconds: 30
 ---
 apiVersion: v1
