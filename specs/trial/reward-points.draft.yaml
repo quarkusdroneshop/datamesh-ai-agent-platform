@@ -1,0 +1,46 @@
+# 試験用 (段階 C-1): Planning Agent への入力。人が書いた、曖昧な状態の要望。
+# Planning Agent は、これを実データ (スキーマ・既存トピック) と照らして、reward-points.yaml の形に具体化する。
+# 比較用の「正解」は reward-points.yaml (人が Planning の出力として書いたもの)。
+# 設計: docs/implementation/coding-agent-small-model-evaluation.md
+
+feature: "reward-points"
+target_service: "<未定>"
+summary: "100 ドル以上の購入に対して、リワードポイント (10%) を付与し、新規のリワードトピックへ出力する。"
+
+functional_requirements:
+  - id: FR-1
+    text: "Assembly Order Work の注文データのオーダ状況を見て、リワードポイントとして 10% を付与する。"
+
+preconditions:
+  - id: PRE-1
+    text: "100 ドル以上の購入であること。"
+    on_violation: "<未定>"
+
+postconditions:
+  - id: POST-1
+    text: "リワードポイントが付与されていること。"
+
+invariants: []
+
+acceptance_examples: []
+
+non_functional:
+  performance: "なし"
+  security: "<未定>"
+  observability: "<未定>"
+
+contracts:
+  events: "入力: Assembly Order Work の注文データ。出力: 新規のリワードトピック (名前・スキーマは未定)。"
+  apis: "なし"
+
+# 人の要望として明示されていない点。Planning Agent が、実データから埋められるか、
+# 埋められないものは、人に確認する (仮定で埋めない)。
+open_questions:
+  - "「購入」の金額は、何の合計か (注文全体 / 明細)。通貨は何か。「以上」は 100.00 を含むか。"
+  - "「オーダ状況をみて」は、どの状況で付与するのか。"
+  - "付与するポイントの丸め (小数点以下) と、ポイントの単位。"
+  - "金額と会員を、どのトピックから得るか。"
+  - "非会員の注文は、付与するのか。"
+  - "同じ注文に、複数回付与しないための方法 (再配信への対応)。"
+  - "新規のリワードトピックの名前とメッセージのスキーマ。"
+  - "対象サービスは、どれか (新規か、既存か)。"

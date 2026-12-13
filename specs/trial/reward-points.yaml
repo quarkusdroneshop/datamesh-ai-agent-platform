@@ -1,0 +1,99 @@
+# 試験用 (段階 C-2): Planning Agent が reward-points.draft.yaml を具体化した結果に相当する、確定済みの仕様。
+# coding エージェントの入力。試験では、人が書いたものを「正解の仕様」として使う。
+# (Planning 役を別のモデルにやらせた出力は、これと比べる。)
+#
+# 根拠の凡例 (コメント末尾):
+#   [実データ] リポジトリ内のスキーマ・SQL・設定から確認した事実
+#   [提案]     実データからは決まらず、Planning が置いた値。人の承認が必要 (open_questions に残す)
+#
+# 実データ:
+#   - orders-in           : 注文 (id, loyaltyMemberId, qdca10LineItems[].price, qdca10proLineItems[].price)
+#                           datamesh-dataproducts/dataproduct-assembly-order-work/flink/assembly-order-work-job.sql
+#   - dataproduct-assembly-order-work : 明細 (itemId) ごとの workStatus (REQUESTED / IN_PROGRESS / FULFILLED)。
+#                           金額と会員 ID は含まない。schema/assembly-order-work.avsc
+#   - 既存の MirrorMaker 2 の対象に、トピック名 "rewards" が既にある (quarkusdroneshop-ansible/openshift/kafka-mm2-*-site.yaml)
+
+feature: "reward-points"
+target_service: "quarkusdroneshop-reward"   # [提案] 新規サービス。pom.xml・雛形は人が用意する (試験条件 C1)
+summary: "会員の注文が、全明細の組立完了 (FULFILLED) になり、合計が 100 以上のとき、合計の 10% (切り捨て) のポイントを、1 注文に 1 回だけ付与し、reward-points-granted トピックへ出力する。"
+
+functional_requirements:
+  - id: FR-1
+    text: "orders-in の注文を受け、注文 ID ごとに、会員 ID、明細 ID の一覧、注文合計 (全明細の price の合計) を保持する。"
+  - id: FR-2
+    text: "dataproduct-assembly-order-work の更新を受け、明細の workStatus が FULFILLED になった時点を記録する。"
+  - id: FR-3
+    text: "注文の全明細が FULFILLED になった時に、PRE-1〜PRE-3 を満たす場合に限り、ポイントを付与する。ポイント = floor(注文合計 x 0.10)。"
+  - id: FR-4
+    text: "付与の結果を、reward-points-granted トピックへ、注文 ID をキーとして、1 件出力する。"
+
+preconditions:
+  - id: PRE-1
+    text: "注文合計が 100.00 以上である (100.00 を含む)。"   # [提案] 通貨は、データに無い。要望の「ドル」に従い、price の単位を ドル とみなす
+    on_violation: "何もせず正常終了する (出力しない)。"
+  - id: PRE-2
+    text: "注文に会員 ID (loyaltyMemberId) がある。"        # [提案] 非会員は付与しない
+    on_violation: "何もせず正常終了する (出力しない)。"
+  - id: PRE-3
+    text: "その注文 ID に対して、まだ付与していない。"
+    on_violation: "何もせず正常終了する (冪等)。出力しない。"
+
+postconditions:
+  - id: POST-1
+    text: "PRE-1〜PRE-3 を満たす注文について、ポイント = floor(注文合計 x 0.10) の付与が、reward-points-granted に、ちょうど 1 件出力されている。"
+  - id: POST-2
+    text: "付与した注文 ID が、付与済みとして永続化されている (再起動後も PRE-3 が成り立つ)。"
+  - id: POST-3
+    text: "PRE のいずれかを満たさない注文については、reward-points-granted に何も出力されず、付与済みの記録も増えない。"
+
+invariants:
+  - "同じ注文 ID に対する付与は、高々 1 回。"
+  - "付与するポイントは、0 以上の整数。"
+  - "全明細が FULFILLED になるまで、付与しない。"
+
+acceptance_examples:
+  - given: "会員 M1 の注文 O1、明細 2 件 (60.00 と 60.00 = 合計 120.00)。両方 FULFILLED"
+    when: "2 件目の FULFILLED を受信する"
+    then: "O1 に 12 ポイントを付与し、reward-points-granted に 1 件出力する"
+  - given: "会員 M1 の注文 O2、明細 1 件 (100.00)。FULFILLED"
+    when: "FULFILLED を受信する"
+    then: "O2 に 10 ポイントを付与する (境界値: 100.00 は含む)"
+  - given: "会員 M1 の注文 O3、明細 1 件 (99.99)。FULFILLED"
+    when: "FULFILLED を受信する"
+    then: "何も出力しない"
+  - given: "会員 M1 の注文 O4、明細 1 件 (119.99)。FULFILLED"
+    when: "FULFILLED を受信する"
+    then: "O4 に 11 ポイントを付与する (切り捨て: 11.999 -> 11)"
+  - given: "会員 ID のない注文 O5、明細 1 件 (200.00)。FULFILLED"
+    when: "FULFILLED を受信する"
+    then: "何も出力しない"
+  - given: "会員 M1 の注文 O6、明細 2 件 (各 60.00)。1 件だけ FULFILLED"
+    when: "1 件目の FULFILLED を受信する"
+    then: "何も出力しない (全明細の完了を待つ)"
+  - given: "O1 は付与済み"
+    when: "O1 の FULFILLED を、もう一度受信する (再配信)"
+    then: "何も出力しない。付与済みの記録も増えない"
+  - given: "O7 の FULFILLED が、orders-in より先に届く"
+    when: "その後に O7 の orders-in を受信する"
+    then: "orders-in の受信後、全明細が FULFILLED で、PRE を満たすなら、付与する (到着順に依存しない)"
+
+non_functional:
+  performance: "なし"
+  security: "会員 ID は、ログに出さない (注文 ID のみ出す)。認証情報・接続先は、環境変数/Secret から得る (ハードコードしない)。"
+  observability: "付与した時と、PRE で除外した時を、注文 ID と理由コード付きで、INFO ログに出す。付与数のカウンターを公開する。"
+
+contracts:
+  events: |
+    入力: orders-in (JSON)、dataproduct-assembly-order-work (Avro、subject は既存)。スキーマは変更しない。
+    出力 (新規): reward-points-granted。キー = 注文 ID (文字列)。値 (JSON):
+      { "orderId": string, "loyaltyMemberId": string, "orderTotal": decimal, "points": int, "grantedAt": timestamp-millis }
+    [提案] 名前は、既存の MirrorMaker 2 の対象 "rewards" と衝突しない reward-points-granted とした。
+  apis: "なし"
+
+# 実データからは決まらず、人の承認が必要な点。試験 C-2 では、下の [提案] のまま確定として扱う。
+open_questions:
+  - "通貨: price の通貨はデータに無い。要望の「ドル」と見なしてよいか。"
+  - "丸め: 切り捨て (floor) でよいか。ポイントの単位は 1 ポイント = 1 ドル相当でよいか。"
+  - "非会員: 付与しない (PRE-2) でよいか。"
+  - "トピック名: reward-points-granted でよいか。既存の rewards (MM2 の対象、用途不明) との関係は。"
+  - "対象サービス: 新規の quarkusdroneshop-reward でよいか (Counter に入れない理由は、ビジネスロジックの分離)。"
