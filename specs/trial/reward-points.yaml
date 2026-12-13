@@ -4,7 +4,7 @@
 #
 # 根拠の凡例 (コメント末尾):
 #   [実データ] リポジトリ内のスキーマ・SQL・設定から確認した事実
-#   [提案]     実データからは決まらず、Planning が置いた値。人の承認が必要 (open_questions に残す)
+#   [承認済]   実データからは決まらず、Planning が置いた値。人が 2026-12-13 に承認した (承認前は [提案] と表記)
 #
 # 実データ:
 #   - orders-in           : 注文 (id, loyaltyMemberId, qdca10LineItems[].price, qdca10proLineItems[].price)
@@ -14,7 +14,7 @@
 #   - 既存の MirrorMaker 2 の対象に、トピック名 "rewards" が既にある (quarkusdroneshop-ansible/openshift/kafka-mm2-*-site.yaml)
 
 feature: "reward-points"
-target_service: "quarkusdroneshop-reward"   # [提案] 新規サービス。pom.xml・雛形は人が用意する (試験条件 C1)
+target_service: "quarkusdroneshop-reward"   # [承認済] 新規サービス。pom.xml・雛形は人が用意する (試験条件 C1)
 summary: "会員の注文が、全明細の組立完了 (FULFILLED) になり、合計が 100 以上のとき、合計の 10% (切り捨て) のポイントを、1 注文に 1 回だけ付与し、reward-points-granted トピックへ出力する。"
 
 functional_requirements:
@@ -29,10 +29,10 @@ functional_requirements:
 
 preconditions:
   - id: PRE-1
-    text: "注文合計が 100.00 以上である (100.00 を含む)。"   # [提案] 通貨は、データに無い。要望の「ドル」に従い、price の単位を ドル とみなす
+    text: "注文合計が 100.00 以上である (100.00 を含む)。"   # [承認済] 通貨は、データに無い。要望の「ドル」に従い、price の単位を ドル とみなす
     on_violation: "何もせず正常終了する (出力しない)。"
   - id: PRE-2
-    text: "注文に会員 ID (loyaltyMemberId) がある。"        # [提案] 非会員は付与しない
+    text: "注文に会員 ID (loyaltyMemberId) がある。"        # [承認済] 非会員は付与しない
     on_violation: "何もせず正常終了する (出力しない)。"
   - id: PRE-3
     text: "その注文 ID に対して、まだ付与していない。"
@@ -87,13 +87,8 @@ contracts:
     入力: orders-in (JSON)、dataproduct-assembly-order-work (Avro、subject は既存)。スキーマは変更しない。
     出力 (新規): reward-points-granted。キー = 注文 ID (文字列)。値 (JSON):
       { "orderId": string, "loyaltyMemberId": string, "orderTotal": decimal, "points": int, "grantedAt": timestamp-millis }
-    [提案] 名前は、既存の MirrorMaker 2 の対象 "rewards" と衝突しない reward-points-granted とした。
+    [承認済] 名前は、既存の MirrorMaker 2 の対象 "rewards" と衝突しない reward-points-granted とした。
   apis: "なし"
 
-# 実データからは決まらず、人の承認が必要な点。試験 C-2 では、下の [提案] のまま確定として扱う。
-open_questions:
-  - "通貨: price の通貨はデータに無い。要望の「ドル」と見なしてよいか。"
-  - "丸め: 切り捨て (floor) でよいか。ポイントの単位は 1 ポイント = 1 ドル相当でよいか。"
-  - "非会員: 付与しない (PRE-2) でよいか。"
-  - "トピック名: reward-points-granted でよいか。既存の rewards (MM2 の対象、用途不明) との関係は。"
-  - "対象サービス: 新規の quarkusdroneshop-reward でよいか (Counter に入れない理由は、ビジネスロジックの分離)。"
+# 旧 open_questions (通貨・丸め・非会員・トピック名・対象サービス) は、2026-12-13 に、人が、上の [承認済] の値で承認した。
+open_questions: []
