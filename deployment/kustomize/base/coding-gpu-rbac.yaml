@@ -1,0 +1,23 @@
+# Coding Agent の Qwen4 を、ウィザードの要求で起動するための権限。
+# Orchestrator (ServiceAccount ai-agent-sa) が、起動の要求 (Job の作成) と、状態の確認をできるようにする。
+# Deployment / MachineSet の操作は、既存の datamesh-watcher-* ロール (名前を指定) のまま。ここでは、増やさない。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: coding-gpu-ensure
+rules:
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    resourceNames: [datamesh-watcher]
+    verbs: [get]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: coding-gpu-ensure
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: coding-gpu-ensure}
+subjects:
+  - {kind: ServiceAccount, name: ai-agent-sa}

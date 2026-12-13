@@ -23,6 +23,7 @@ resources:
   - postgresql/deployment.yaml
   - namespace.yaml
   - rbac.yaml
+  - coding-gpu-rbac.yaml
   - networkpolicy.yaml
 
 labels:
