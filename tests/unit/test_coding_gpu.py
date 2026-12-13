@@ -124,3 +124,24 @@ def test_ensure_main_sets_expiry_on_success(monkeypatch):
     got = []
     monkeypatch.setattr(W, "_set_expiry", lambda ms, h: got.append((ms, h)))
     assert W.ensure_main() == 0 and got == [("ms-a", 4.0)]
+
+
+# ─── Qwen4 が無くても、Qwen3 が応答するなら、それで実施する (Qwen4 は起動しない) ──────────
+
+def test_status_ready_with_qwen3_fallback_and_no_job(monkeypatch):
+    fake = Fake({("GET", "/apis/apps/v1/namespaces/"): (True, {"status": {"readyReplicas": 0}})})
+    monkeypatch.setattr(G, "_k8s", fake)
+    L = importlib.import_module("agent.common.llm")
+    monkeypatch.setattr(L, "coding_fallback", lambda: ("http://qwen3:8000/v1", "qwen3-32b", "k"))
+    st = G.status()
+    assert st["state"] == "ready" and st["fallback"] is True and "qwen3-32b" in st["message"]
+    assert G.request_up()["state"] == "ready"
+    assert not [c for c in fake.calls if c[0] == "POST"]        # Job を作らない (GPU を増やさない)
+
+
+def test_status_stopped_when_no_fallback(monkeypatch):
+    monkeypatch.setattr(G, "_k8s", Fake({("GET", "/apis/apps/v1/namespaces/"): (True, {"status": {}}),
+                                         ("GET", "/apis/batch/v1/namespaces/"): (True, {"items": []})}))
+    L = importlib.import_module("agent.common.llm")
+    monkeypatch.setattr(L, "coding_fallback", lambda: None)
+    assert G.status()["state"] == "stopped"

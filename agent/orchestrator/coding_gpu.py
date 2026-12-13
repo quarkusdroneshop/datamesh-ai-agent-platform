@@ -83,6 +83,11 @@ def status() -> dict:
     dep = _ready_deployment()
     if dep:
         return {"state": "ready", "deployment": dep, "message": "Qwen4 は使えます"}
+    from agent.common.llm import coding_fallback
+    alt = coding_fallback()
+    if alt:     # Qwen4 が無くても Qwen3 が応答するなら、それで実施する (Qwen4 の起動は要求しない)
+        return {"state": "ready", "model": alt[1], "fallback": True,
+                "message": f"Qwen4 は停止していますが、{alt[1]} (Qwen3) が使えるので、それで実施します"}
     jobs = _ensure_jobs()
     if jobs:
         last = jobs[-1]

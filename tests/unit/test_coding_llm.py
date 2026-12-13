@@ -147,3 +147,41 @@ def test_dedicated_vllm_uses_its_own_context_length(monkeypatch):
     monkeypatch.setenv("LLM_CODING_MAX_LEN", "65536")
     assert L.get_llm(role="coding", max_tokens=30000).max_tokens == 30000
     assert L.get_llm(role="chat", max_tokens=30000).max_tokens == 16384 - L.INPUT_HEADROOM_TOKENS
+
+
+# ─── Qwen4 が無く、Qwen3 が応答するときは、Qwen3 で実施する ─────────────────────────
+
+def _qwen_env(monkeypatch, alive):
+    monkeypatch.setenv("LLM_CODING_BASE_URL", "http://qwen4:8000/v1")
+    monkeypatch.setenv("LLM_CODING_MODEL", "qwen4-35b-a3b")
+    monkeypatch.setenv("LLM_CODING_MAX_LEN", "65536")
+    monkeypatch.setenv("LLM_CHAT_ALT_BASE_URL", "http://qwen3:8000/v1")
+    monkeypatch.setenv("LLM_CHAT_ALT_MODEL", "qwen3-32b")
+    monkeypatch.setattr(L, "_alive", lambda base, key: base in alive)
+
+
+def test_coding_falls_back_to_qwen3_when_qwen4_is_down(monkeypatch):
+    _qwen_env(monkeypatch, alive={"http://qwen3:8000/v1"})
+    m = L.get_llm(role="coding", max_tokens=30000)
+    assert m.model_name == "qwen3-32b"
+    assert str(m.openai_api_base).startswith("http://qwen3:8000")
+    assert m.max_tokens == 24576 - L.INPUT_HEADROOM_TOKENS      # Qwen3 の文脈長 (24576) に合わせる
+
+
+def test_coding_prefers_qwen4_when_it_answers(monkeypatch):
+    _qwen_env(monkeypatch, alive={"http://qwen4:8000/v1", "http://qwen3:8000/v1"})
+    m = L.get_llm(role="coding", max_tokens=30000)
+    assert m.model_name == "qwen4-35b-a3b" and m.max_tokens == 30000
+
+
+def test_coding_fallback_can_be_disabled(monkeypatch):
+    _qwen_env(monkeypatch, alive={"http://qwen3:8000/v1"})
+    monkeypatch.setenv("LLM_CODING_FALLBACK_ALT", "0")
+    assert L.get_llm(role="coding").model_name == "qwen4-35b-a3b"
+    assert L.coding_fallback() is None
+
+
+def test_no_fallback_when_neither_answers(monkeypatch):
+    _qwen_env(monkeypatch, alive=set())
+    assert L.get_llm(role="coding").model_name == "qwen4-35b-a3b"
+    assert not L.coding_using_fallback()

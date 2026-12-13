@@ -93,6 +93,9 @@ def _endpoint(role: str) -> tuple[str, str, str]:
             if not model:
                 raise RuntimeError("LLM_CODING_BASE_URL が設定されていますが、LLM_CODING_MODEL が未設定です")
             key = os.getenv("LLM_CODING_API_KEY") or os.getenv("VLLM_API_KEY", "not-needed")
+            alt = coding_fallback()
+            if alt and not _alive(base.rstrip("/"), key):
+                return alt      # Qwen4 が応答せず Qwen3 が応答するときは、Qwen3 で実施する
             return base, model, key
         role = "chat"
     if role == "chat":
@@ -122,10 +125,34 @@ def coding_uses_claude() -> bool:
     return coding_llm_provider() == "anthropic"
 
 
+def coding_fallback() -> tuple[str, str, str] | None:
+    """Qwen4 が応答せず、Qwen3 (LLM_CHAT_ALT_*) が応答するときの (base, model, key)。それ以外は None。
+    LLM_CODING_FALLBACK_ALT=0 で無効 (Qwen4 だけを使い、止まっていれば起動を待つ)。"""
+    if os.getenv("LLM_CODING_FALLBACK_ALT", "1").strip().lower() in ("0", "false", "no", ""):
+        return None
+    base, model = os.getenv("LLM_CHAT_ALT_BASE_URL", "").strip().rstrip("/"), os.getenv("LLM_CHAT_ALT_MODEL", "").strip()
+    if not (base and model):
+        return None
+    key = os.getenv("LLM_CHAT_ALT_API_KEY") or os.getenv("VLLM_API_KEY", "not-needed")
+    return (base, model, key) if _alive(base, key) else None
+
+
+def coding_using_fallback() -> bool:
+    """今の Coding が、Qwen4 ではなく Qwen3 になるか。"""
+    base = os.getenv("LLM_CODING_BASE_URL", "").strip().rstrip("/")
+    if not base:
+        return False
+    key = os.getenv("LLM_CODING_API_KEY") or os.getenv("VLLM_API_KEY", "not-needed")
+    return (not _alive(base, key)) and coding_fallback() is not None
+
+
 def coding_max_len() -> int:
-    """Coding 専用の vLLM の --max-model-len (Qwen4 は 65536)。未設定なら、chat と同じ LLM_MAX_LEN。"""
+    """Coding 専用の vLLM の --max-model-len (Qwen4 は 65536、Qwen3 に切り替わるときは LLM_CHAT_ALT_MAX_LEN=24576)。
+    未設定なら、chat と同じ LLM_MAX_LEN。"""
+    name = "LLM_CHAT_ALT_MAX_LEN" if coding_using_fallback() else "LLM_CODING_MAX_LEN"
+    default = "24576" if name == "LLM_CHAT_ALT_MAX_LEN" else str(MODEL_MAX_LEN)
     try:
-        return max(INPUT_HEADROOM_TOKENS + 1024, int(os.getenv("LLM_CODING_MAX_LEN", str(MODEL_MAX_LEN))))
+        return max(INPUT_HEADROOM_TOKENS + 1024, int(os.getenv(name, default)))
     except ValueError:
         return MODEL_MAX_LEN
 
