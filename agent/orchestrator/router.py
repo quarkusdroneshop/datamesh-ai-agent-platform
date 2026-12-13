@@ -13,6 +13,10 @@ _INTENT_PATTERNS: list[tuple[str, list[str]]] = [
         r"^hello[!.\s]*$", r"^hi[!.\s]*$", r"^hey[!.\s]*$",
         r"^ありがとう(ございます)?[!!。、\s]*$", r"^よろしく(お願いします)?[!!。、\s]*$",
     ]),
+    # Developer Hub のウィザードからの実装依頼 (buildCodingMessage の書き出し) は、必ず coding。
+    # 依頼文には「仕様」「作成して」が含まれ、下の planning の語に当たって、実装されずに仕様のドラフト作成へ
+    # 回ってしまうため、planning より先に固定する。
+    ("coding", [r"^developer hub のウィザードからの実装依頼"]),
     # Planning — 曖昧な依頼を、実装を始められる機能仕様のドラフトに整える。
     # "仕様のテストを書いて" (coding) と区別するため、"仕様を作る/まとめる" 系の動詞に限定し、
     # coding より先に判定する。

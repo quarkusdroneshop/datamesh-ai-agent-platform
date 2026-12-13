@@ -202,3 +202,20 @@ def test_operations_phrases(text):
 ])
 def test_pod_phrases_do_not_shadow_other_intents(text, expected):
     assert classify_intent(text) == expected
+
+
+# ─── Developer Hub のウィザードからの実装依頼は、planning に取られず、必ず coding ──────────
+
+_WIZARD_REQUEST = (
+    "Developer Hub のウィザードからの実装依頼です。\n"
+    "対象リポジトリ: quarkusdroneshop/quarkusdroneshop-reward (ウィザードが作成済み。まず git_clone_repo で取得してください)\n"
+    "仕様: /workspace/quarkusdroneshop-reward/specs/first-feature.yaml を load_feature_spec で読み、その仕様を実装して\n"
+    "追加の指示: (なし)\n"
+    "仕様を満たすよう実装し、テストを書き、ビルドとテストを通した上で、作業ブランチを push して PR を作成してください。\n"
+    "マージはしないでください。PR の URL を返してください。"
+)
+
+
+def test_wizard_request_goes_to_coding_not_planning():
+    assert classify_intent(_WIZARD_REQUEST) == "coding"
+    assert classify_intent("仕様のドラフトを作成して") == "planning"      # 通常の依頼は従来どおり
