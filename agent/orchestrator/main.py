@@ -222,6 +222,29 @@ def active_model():
             "analysis": os.getenv("LLM_ANALYSIS_MODEL") or os.getenv("VLLM_DEPLOYMENT", "")}
 
 
+@app.get("/api/v1/llm/coding/status")
+def coding_llm_status(request: Request):
+    """Coding Agent の Qwen4 (GPU) の状態。ready / starting / failed / stopped。ログイン済みなら誰でも読める。"""
+    require_user(request)
+    from agent.orchestrator import coding_gpu
+    return coding_gpu.status()
+
+
+class CodingLlmUp(BaseModel):
+    hours: float | None = None
+
+
+@app.post("/api/v1/llm/coding/up")
+def coding_llm_up(request: Request, body: CodingLlmUp | None = None):
+    """Qwen4 の起動を要求する (既に使える、または起動中なら何もしない)。確保は非同期で、状態は /status で見る。
+    放置すると課金が続くため、起動した分は、期限 (既定 4 時間、最大 12 時間) で自動的に停止する。"""
+    user = require_user(request)
+    from agent.orchestrator import coding_gpu
+    res = coding_gpu.request_up(body.hours if body else None)
+    audit("coding_llm_up", user, res.get("state", ""), path=request.url.path)
+    return res
+
+
 @app.get("/api/v1/audit")
 def audit_log(request: Request, limit: int = 100, actor: str = "", event: str = "", outcome: str = ""):
     """直近の監査ログ (新しい順)。admin のみ。メモリ上の直近分なので、再起動で消える。

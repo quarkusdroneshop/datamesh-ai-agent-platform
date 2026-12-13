@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import sys
@@ -644,7 +645,80 @@ def report_to_chat(results: list[str], failed: bool, titles: list[str] | None = 
         log(f"Chatbot への報告に失敗: {e}")
 
 
+# ---------------- Coding Agent 用に、Qwen4 を起動して残す (WATCHER_MODE=ensure) と、期限切れの停止 ----------------
+# 通常の実行は、必要なときだけ GPU を起動して、必ず停止に戻す。ensure は逆に、起動して残す。
+# 残した分は、MachineSet の注釈 datamesh-watcher/expires-at の期限が来たら、次の定期実行 (reap_expired) が停止する。
+EXPIRES = "datamesh-watcher/expires-at"
+ENSURE_OWNER = "coding-ensure"
+
+
+def _now() -> float:
+    return time.time()
+
+
+def _iso(ts: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+
+def _parse_iso(v: str | None) -> float | None:
+    try:
+        return calendar.timegm(time.strptime(str(v), "%Y-%m-%dT%H:%M:%SZ")) if v else None
+    except ValueError:
+        return None
+
+
+def _set_expiry(ms: str, hours: float) -> None:
+    """MachineSet に停止の期限を付ける。既に、より遅い期限があれば、縮めない。所有者は ensure にする (通常の実行が解放しない)。"""
+    path = _MS_PATH.format(ms=ms)
+    ok, cur = _k8s("GET", path)
+    ann = (cur.get("metadata", {}).get("annotations", {}) or {}) if ok else {}
+    new = _now() + hours * 3600
+    old = _parse_iso(ann.get(EXPIRES))
+    if old and old > new:
+        new = old
+    _k8s("PATCH", path, {"metadata": {"annotations": {EXPIRES: _iso(new), "datamesh-watcher/owner": ENSURE_OWNER}}})
+    log(f"MachineSet {ms}: 停止の期限を {_iso(new)} に設定")
+
+
+def ensure_main() -> int:
+    """Qwen4 (GPU ノードとモデル) を起動して残す。Ready になるまで待つ。確保できなければ非 0 で終わる (理由はログと Job の失敗に出る)。"""
+    hours = min(float(os.getenv("ENSURE_HOURS", "4")), float(os.getenv("ENSURE_MAX_HOURS", "12")))
+    owner = node_up()
+    if owner is None:
+        log("確保できませんでした (全ての AZ で容量不足、または時間切れ)")
+        return 1
+    if not gpu_up():
+        if owner:
+            node_down(owner)
+        return 1
+    ms = next((m for m, d in TARGETS if d == MODEL_DEPLOY), "")
+    if ms:
+        _set_expiry(ms, hours)
+    log(f"Qwen4 の準備ができました: {MODEL_DEPLOY}")
+    return 0
+
+
+def reap_expired() -> None:
+    """期限を過ぎた ensure の確保を停止する (モデルを 0 → MachineSet を 0)。通常の実行の先頭で呼ぶ。"""
+    for ms, dep in TARGETS:
+        ok, cur = _k8s("GET", _MS_PATH.format(ms=ms))
+        if not ok:
+            continue
+        exp = _parse_iso((cur.get("metadata", {}).get("annotations", {}) or {}).get(EXPIRES))
+        if exp is None or exp > _now():
+            continue
+        log(f"期限切れ: MachineSet {ms} と {dep} を停止します")
+        _scale(f"/apis/apps/v1/namespaces/{MODEL_NS}/deployments/{dep}", 0)
+        _k8s("PATCH", _MS_PATH.format(ms=ms), {"metadata": {"annotations": {EXPIRES: None, "datamesh-watcher/owner": None}}})
+        ok2, out = _scale(_MS_PATH.format(ms=ms), 0)
+        if not ok2:
+            log(f"停止に失敗 (手動で確認してください。課金が続きます): {out}")
+
+
 def main() -> int:
+    if os.getenv("WATCHER_MODE") == "ensure":
+        return ensure_main()
+    reap_expired()
     if not TOKEN:
         log("DATAMESH_CONSOLE_TOKEN が未設定です")
         return 1
