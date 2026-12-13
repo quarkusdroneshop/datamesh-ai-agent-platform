@@ -1,0 +1,17 @@
+{
+  "type": "record",
+  "name": "AssemblyOrderWork",
+  "namespace": "io.quarkusdroneshop.dataproducts.assemblyorderwork",
+  "doc": "組立業務 (明細 = itemId) ごとの現在状態。Counter が QDCA10 / QDCA10pro に依頼した組立を OrderEvents から受け、Inventory の在庫 (component-stock-quantity) と束ねて 1 本の状態として公開する。",
+  "fields": [
+    { "name": "itemId", "type": "string", "doc": "明細ID (キー)" },
+    { "name": "orderId", "type": "string" },
+    { "name": "item", "type": "string", "doc": "QDC_A101 等の品目コード" },
+    { "name": "assemblyLine", "type": ["null", "string"], "default": null, "doc": "QDCA10 / QDCA10PRO" },
+    { "name": "workStatus", "type": { "type": "enum", "name": "AssemblyOrderWorkStatus", "symbols": ["REQUESTED", "IN_PROGRESS", "FULFILLED", "OUT_OF_STOCK"] } },
+    { "name": "stockQuantity", "type": ["null", "long"], "default": null, "doc": "品目の最新在庫数 (未観測は null)" },
+    { "name": "stockStatus", "type": { "type": "enum", "name": "StockStatus", "symbols": ["IN_STOCK", "LOW", "OUT", "UNKNOWN"] } },
+    { "name": "requestedAt", "type": { "type": "long", "logicalType": "timestamp-millis" } },
+    { "name": "updatedAt", "type": { "type": "long", "logicalType": "timestamp-millis" } }
+  ]
+}
