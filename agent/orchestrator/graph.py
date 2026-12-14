@@ -540,6 +540,19 @@ def _partial_result_notice(new_messages: list, context_length_error: bool = True
     return "\n".join(lines)
 
 
+def _invoke_tool_safely(tool_fn, name: str, args: dict) -> dict:
+    """ツールを呼ぶ。LLM が必須の引数を欠く・型を誤る (pydantic の検証エラー) などで例外になっても、ターン全体を
+    落とさず、理由を結果として返して、LLM に呼び直させる (CLAUDE.md: 例外を LLM に渡さない)。"""
+    try:
+        return tool_fn.invoke(args)
+    except Exception as e:  # noqa: BLE001
+        detail = " ".join(str(e).split())[:300]
+        log.warning("tool_call_invalid", tool=name, arg_names=sorted(args) if isinstance(args, dict) else None, error=detail)
+        return {"success": False,
+                "error": f"{name} の呼び出しに失敗しました: {detail}。必須の引数をすべて付けて、もう一度呼んでください。"
+                         "ファイルの内容 (content) が長いときは、小さいファイルに分けて、1 つずつ書いてください。"}
+
+
 def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, input_messages: list) -> list:
     """ツールバインディングされたLLMで手動のReActループを回す
     (create_react_agentのネストしたグラフ実行は使わない。理由は _SUBAGENT_CONFIGS
@@ -688,7 +701,7 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
                         # 例外は投げない (CLAUDE.md: ツールのエラーは dict で返す)。モデルには、権限が無いと伝える
                         result = {"error": _dec.reason, "success": False, "denied": True}
                     else:
-                        result = tool_fn.invoke(tool_args)
+                        result = _invoke_tool_safely(tool_fn, tc["name"], tool_args)
                     if tc["name"] == "create_kafka_topic":
                         if result.get("success"):
                             topics_awaiting_metadata_registration.add(
