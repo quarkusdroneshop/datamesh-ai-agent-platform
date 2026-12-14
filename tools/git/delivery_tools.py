@@ -58,7 +58,12 @@ def validate_target(owner: str, repo: str, owners: list[str] | None = None) -> s
     if not _OWNER_RE.match(owner or "") or not _REPO_RE.match(repo or "") or repo in (".", "..") or repo.endswith(".git"):
         return "owner / repo の形式が不正です"
     if owner.lower() not in owners:
-        return f"owner '{owner}' は許可されていません (GIT_ALLOWED_OWNERS)"
+        try:
+            cloned = sorted(d.name for d in _workspace_root().iterdir() if d.is_dir())
+        except OSError:
+            cloned = []
+        return (f"owner '{owner}' は許可されていません (GIT_ALLOWED_OWNERS)。使える owner: {', '.join(owners)}。"
+                f"作業中のリポジトリ (clone 済み): {', '.join(cloned) or 'なし'}。依頼にあるリポジトリの名前を使い、名前を作らないでください。")
     return None
 
 
@@ -171,7 +176,8 @@ def git_clone_repo(owner: str, repo: str) -> dict[str, Any]:
         if not ok:
             return {"success": False, "error": path}
         if dest.exists():
-            return {"success": False, "error": f"{dest} は既に存在します。そのディレクトリをそのまま使ってください"}
+            return {"success": True, "already_cloned": True, "path": str(dest),
+                    "message": f"{dest} は clone 済みです。clone や仕様の読み込みをやり直さず、そのディレクトリで続きの手順に進んでください"}
         dest.parent.mkdir(parents=True, exist_ok=True)
         ok, out = _git(["clone", f"https://{_GITHUB_HOST}/{owner}/{repo}.git", str(dest)], None, token)
         if not ok:

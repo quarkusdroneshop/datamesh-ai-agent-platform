@@ -187,6 +187,14 @@ def git_create_branch(repo_path: str, branch_name: str, base_ref: str = "HEAD") 
         return {"error": f"ブランチ名に使用できない文字が含まれています: {branch_name}", "success": False}
 
     ok, output = _run_git(["checkout", "-b", branch_name, base_ref], cwd=path)
+    if not ok and "already exists" in output:
+        # 同じ名前のブランチが既にある (承認のやり直しで、手順を繰り返したとき)。新しい名前を作らず、そのブランチに移る
+        ok2, output2 = _run_git(["checkout", branch_name], cwd=path)
+        if ok2:
+            log.warning("git_create_branch.reused", branch=branch_name, repo=path)
+            return {"branch": branch_name, "base": base_ref, "reused": True, "success": True,
+                    "message": f"ブランチ '{branch_name}' は既にあるので、そのまま使います。別の名前 (-v2 など) を作らないでください"}
+        return {"error": output2, "success": False}
     if not ok:
         return {"error": output, "success": False}
 

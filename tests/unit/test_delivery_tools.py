@@ -107,8 +107,17 @@ def test_clone_rejects_unlisted_owner_and_existing_dir(monkeypatch, tmp_path):
     assert D.git_clone_repo.invoke({"owner": "evil", "repo": "app"})["success"] is False
     (tmp_path / "app").mkdir()
     r = D.git_clone_repo.invoke({"owner": "quarkusdroneshop", "repo": "app"})
-    assert r["success"] is False and "既に存在" in r["error"]
+    # 既にある clone は、失敗にしない (承認のやり直しで、手順を最初から繰り返させないため)
+    assert r["success"] is True and r["already_cloned"] is True and "続きの手順" in r["message"]
     assert calls == []
+
+
+def test_unlisted_owner_error_names_allowed_owner_and_cloned_repos(monkeypatch, tmp_path):
+    monkeypatch.setattr(D, "_workspace_root", lambda: tmp_path)
+    (tmp_path / "quarkusdroneshop-reward").mkdir()
+    r = D.git_clone_repo.invoke({"owner": "datamesh-ai", "repo": "quarkusdroneshop"})
+    assert r["success"] is False
+    assert "quarkusdroneshop" in r["error"] and "quarkusdroneshop-reward" in r["error"]
 
 
 def test_clone_requires_token(monkeypatch):
