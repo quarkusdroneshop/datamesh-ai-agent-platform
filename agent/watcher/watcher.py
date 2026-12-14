@@ -57,7 +57,7 @@ def snapshot_site(site: str) -> dict | None:
     if not ok2:
         log(f"{site}: Deployment 取得失敗: {deps}")
         return None
-    return {
+    snap = {
         "site": SITES[site],
         "routes": [
             {"name": i["metadata"]["name"], "host": i.get("spec", {}).get("host", ""), "to_service": i.get("spec", {}).get("to", {}).get("name", "")}
@@ -68,6 +68,32 @@ def snapshot_site(site: str) -> dict | None:
             for i in deps.get("items", [])
         ],
     }
+    conns = _connectors(site)
+    if conns is not None:       # Strimzi KafkaConnector を持たないサイト (読めない/無い) は送らない
+        snap["connectors"] = conns
+    return snap
+
+
+def _connectors(site: str) -> list[dict] | None:
+    """Strimzi の KafkaConnector (Debezium など) の状態。読み取りに失敗しても Route/Deployment の監視は止めない。"""
+    ok, res = _site_api_get(site, f"/apis/kafka.strimzi.io/v1beta2/namespaces/{NAMESPACE}/kafkaconnectors")
+    if not ok:
+        log(f"{site}: KafkaConnector 取得失敗 (無視): {str(res)[:120]}")
+        return None
+    out = []
+    for i in res.get("items", []):
+        st = i.get("status", {}) or {}
+        cs = st.get("connectorStatus", {}) or {}
+        ready = next((c for c in st.get("conditions", []) if c.get("type") == "Ready"), {})
+        out.append({
+            "name": i["metadata"]["name"],
+            "cluster": (i["metadata"].get("labels") or {}).get("strimzi.io/cluster", ""),
+            "class": i.get("spec", {}).get("class", ""),
+            "state": (cs.get("connector") or {}).get("state", ""),
+            "ready": ready.get("status", ""),
+            "tasks": [{"id": t.get("id"), "state": t.get("state", ""), "trace": (t.get("trace") or "")[:300]} for t in cs.get("tasks", [])],
+        })
+    return out
 
 
 _RETRYABLE = (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout, httpx.RemoteProtocolError)
