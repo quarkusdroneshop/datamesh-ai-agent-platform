@@ -249,6 +249,24 @@ spec:
                   name: csite-k8s-view-token
                   key: token
                   optional: true
+            - name: ASITE_DB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: asite-db-reader-token
+                  key: token
+                  optional: true
+            - name: BSITE_DB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: bsite-db-reader-token
+                  key: token
+                  optional: true
+            - name: CSITE_DB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: csite-db-reader-token
+                  key: token
+                  optional: true
           volumeMounts:
             - {name: audit, mountPath: /var/log/ai-agent-audit}
             # Coding Agent の作業ディレクトリ (git_clone_repo の clone 先)。Pod が作り直されると消える (成果物は PR に出す)。

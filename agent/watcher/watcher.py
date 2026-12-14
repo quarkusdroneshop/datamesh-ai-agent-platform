@@ -80,6 +80,86 @@ def snapshot_site(site: str) -> dict | None:
 _PGL = "postgres-operator.crunchydata.com"
 
 
+# ---- PostgreSQL のテーブル一覧とデータ (読み取り専用) --------------------------------------------------
+# 専用の読み取りトークン (<SITE>_DB_TOKEN) があるサイトだけ、プライマリ Pod の中で psql を実行して取る。
+# トークンが無いサイトは、テーブルを取らない (他の情報は今までどおり送る)。
+_PG_DB = os.getenv("PG_DB_NAME", "droneshopdb")
+_PG_SAMPLE_ROWS = int(os.getenv("PG_SAMPLE_ROWS", "20"))
+_PG_MAX_TABLES = int(os.getenv("PG_MAX_TABLES", "40"))
+_PG_SAMPLE_TABLES = {t.strip() for t in os.getenv("PG_SAMPLE_TABLES", "").split(",") if t.strip()}   # 空 = 全テーブル
+_PG_MASK = ("name", "email", "mail", "phone", "tel", "address", "addr", "pass", "secret", "token", "card", "customer")
+_PG_IDENT = __import__("re").compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+
+
+def _pg_mask(key: str, val):
+    """個人情報に当たりそうな列は、値を出さない。長い値は切り詰める。"""
+    k = key.lower()
+    if any(m in k for m in _PG_MASK):
+        return "***"
+    if val is None:
+        return None
+    t = val if isinstance(val, (int, float, bool)) else str(val)
+    return t if not isinstance(t, str) or len(t) <= 80 else t[:80] + "…"
+
+
+def _pg_exec(site: str, pod: str, sql: str) -> tuple[bool, str]:
+    """プライマリ Pod で、読み取り専用の psql を 1 回実行する。固定の SQL だけを渡すこと。"""
+    prefix = site.upper()
+    server = os.getenv(f"{prefix}_K8S_API_SERVER", "").strip()
+    token = os.getenv(f"{prefix}_DB_TOKEN", "").strip()
+    if not server or not token:
+        return False, "DB 読み取りトークン未設定"
+    try:
+        from kubernetes import client
+        from kubernetes.stream import stream
+        cfg = client.Configuration()
+        cfg.host, cfg.verify_ssl = server, False
+        cfg.api_key = {"authorization": "Bearer " + token}
+        api = client.CoreV1Api(client.ApiClient(cfg))
+        cmd = ["env", "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000",
+               "psql", "-X", "-d", _PG_DB, "-At", "-c", sql]
+        out = stream(api.connect_get_namespaced_pod_exec, pod, NAMESPACE, command=cmd, container="database",
+                     stderr=True, stdin=False, stdout=True, tty=False, _request_timeout=30)
+        return True, out
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)[:160]
+
+
+def _pg_tables(site: str, pod: str) -> list[dict] | None:
+    import json as _j
+    ok, out = _pg_exec(site, pod, "select coalesce(json_agg(t), '[]') from (select schemaname as s, relname as n, n_live_tup as rows, "
+                                  "pg_total_relation_size(relid) as bytes from pg_stat_user_tables order by 1, 2) t")
+    if not ok:
+        log(f"{site}: テーブル一覧の取得失敗 (無視): {out[:120]}")
+        return None
+    try:
+        tabs = _j.loads(out.strip() or "[]")[:_PG_MAX_TABLES]
+    except ValueError:
+        return None
+    res = []
+    for t in tabs:
+        if not (_PG_IDENT.match(t["s"]) and _PG_IDENT.match(t["n"])):
+            continue
+        item = {"schema": t["s"], "name": t["n"], "rows": t["rows"], "bytes": t["bytes"], "columns": [], "sample": []}
+        okc, oc_ = _pg_exec(site, pod, "select coalesce(json_agg(json_build_object('n', column_name, 't', data_type) order by ordinal_position), '[]') "
+                                       f"from information_schema.columns where table_schema = '{t['s']}' and table_name = '{t['n']}'")
+        if okc:
+            try:
+                item["columns"] = _j.loads(oc_.strip() or "[]")
+            except ValueError:
+                pass
+        if not _PG_SAMPLE_TABLES or t["n"] in _PG_SAMPLE_TABLES:
+            oks, os_ = _pg_exec(site, pod, f"select coalesce(json_agg(r), '[]') from (select * from \"{t['s']}\".\"{t['n']}\" limit {_PG_SAMPLE_ROWS}) r")
+            if oks:
+                try:
+                    item["sample"] = [{k: _pg_mask(k, v) for k, v in row.items()} for row in _j.loads(os_.strip() or "[]")]
+                except ValueError:
+                    pass
+        res.append(item)
+    return res
+
+
+
 def _postgres(site: str) -> list[dict] | None:
     """Crunchy PGO の PostgresCluster の状態 (Pod・CPU/メモリ・PVC 容量・バックアップ)。DB には接続しない。"""
     ok, res = _site_api_get(site, f"/apis/{_PGL}/v1beta1/namespaces/{NAMESPACE}/postgresclusters")
@@ -113,8 +193,11 @@ def _postgres(site: str) -> list[dict] | None:
         okj, jobs = _site_api_get(site, f"/apis/batch/v1/namespaces/{NAMESPACE}/jobs?labelSelector={sel}")
         done = [j for j in (jobs.get("items", []) if okj else []) if "backup" in j["metadata"]["name"] and j.get("status", {}).get("succeeded")]
         last = max((j["status"].get("completionTime", "") for j in done), default="")
+        primary = next((x["name"] for x in plist if x.get("role") == "master" and x.get("phase") == "Running"), "")
+        tables = _pg_tables(site, primary) if primary else None
         out.append({
             "name": name,
+            "tables": tables,
             "version": sp.get("postgresVersion"),
             "instances": [{"name": x.get("name"), "ready": x.get("readyReplicas", 0) or 0, "replicas": x.get("replicas", 0) or 0} for x in st.get("instances", [])],
             "pgbouncer": bool(sp.get("proxy", {}).get("pgBouncer")),
