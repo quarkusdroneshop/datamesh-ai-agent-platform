@@ -126,6 +126,67 @@ def test_ensure_main_sets_expiry_on_success(monkeypatch):
     assert W.ensure_main() == 0 and got == [("ms-a", 4.0)]
 
 
+# ─── 容量不足のときの再試行 (全ての候補が駄目でも、待って、先頭から試し直す) ──────────────────
+
+def test_ensure_main_retries_until_a_node_is_secured(monkeypatch):
+    monkeypatch.setenv("ENSURE_MAX_ATTEMPTS", "4")
+    monkeypatch.setenv("ENSURE_RETRY_MINUTES", "20")
+    results = iter([None, None, "ms-a"])
+    monkeypatch.setattr(W, "node_up", lambda: next(results))
+    monkeypatch.setattr(W, "gpu_up", lambda: True)
+    monkeypatch.setattr(W, "_set_expiry", lambda ms, h: None)
+    monkeypatch.setattr(W, "TARGETS", [("ms-a", "dep-a")])
+    monkeypatch.setattr(W, "MODEL_DEPLOY", "dep-a")
+    slept = []
+    monkeypatch.setattr(W.time, "sleep", lambda sec: slept.append(sec))
+    assert W.ensure_main() == 0
+    assert slept == [1200, 1200]          # 2 回失敗 → 20 分待つ × 2 → 3 回目で確保
+
+
+def test_ensure_main_gives_up_after_max_attempts(monkeypatch):
+    monkeypatch.setenv("ENSURE_MAX_ATTEMPTS", "3")
+    monkeypatch.setenv("ENSURE_RETRY_MINUTES", "5")
+    calls = []
+    monkeypatch.setattr(W, "node_up", lambda: calls.append(1))     # 常に None
+    slept = []
+    monkeypatch.setattr(W.time, "sleep", lambda sec: slept.append(sec))
+    assert W.ensure_main() == 1
+    assert len(calls) == 3 and slept == [300, 300]    # 最後の失敗のあとは、待たない
+
+
+def test_ensure_main_defaults_to_a_single_attempt(monkeypatch):
+    monkeypatch.delenv("ENSURE_MAX_ATTEMPTS", raising=False)
+    calls = []
+    monkeypatch.setattr(W, "node_up", lambda: calls.append(1))
+    monkeypatch.setattr(W.time, "sleep", lambda sec: pytest.fail("待ってはいけない"))
+    assert W.ensure_main() == 1 and len(calls) == 1
+
+
+def test_retry_policy_and_deadline(monkeypatch):
+    monkeypatch.setenv("ENSURE_MAX_ATTEMPTS", "6")
+    monkeypatch.setenv("ENSURE_RETRY_MINUTES", "20")
+    assert G.retry_policy() == (6, 20.0)
+    # 1 回 5400 秒 + 再試行 5 回 × (待ち 1200 秒 + 余裕 900 秒)
+    assert G.deadline_seconds(6, 20.0) == 5400 + 5 * 2100
+    monkeypatch.setenv("ENSURE_MAX_ATTEMPTS", "999")
+    assert G.retry_policy()[0] == 24      # 上限
+
+
+def test_request_up_passes_retry_settings_to_the_job(monkeypatch):
+    monkeypatch.setenv("ENSURE_MAX_ATTEMPTS", "3")
+    monkeypatch.setenv("ENSURE_RETRY_MINUTES", "10")
+    cj = {"spec": {"jobTemplate": {"spec": {"template": {"spec": {"containers": [{"env": [
+        {"name": "ENSURE_MAX_ATTEMPTS", "value": "old"}]}]}}}}}}
+    fake = Fake({("GET", "/apis/batch/v1/namespaces/"): (True, cj), ("POST", ""): (True, {})})
+    monkeypatch.setattr(G, "_k8s", fake)
+    monkeypatch.setattr(G, "status", lambda: {"state": "stopped"})
+    G.request_up(2)
+    job = next(b for m, p, b in fake.calls if m == "POST")
+    env = {e["name"]: e["value"] for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["ENSURE_MAX_ATTEMPTS"] == "3" and env["ENSURE_RETRY_MINUTES"] == "10.0"
+    assert job["spec"]["activeDeadlineSeconds"] == 5400 + 2 * (600 + 900)
+
+
 # ─── Qwen4 が無くても、Qwen3 が応答するなら、それで実施する (Qwen4 は起動しない) ──────────
 
 def test_status_ready_with_qwen3_fallback_and_no_job(monkeypatch):

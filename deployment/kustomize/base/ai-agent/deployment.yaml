@@ -66,9 +66,25 @@ spec:
             # Qwen4 が応答せず Qwen3 (LLM_CHAT_ALT_*) が応答するときは、Coding Agent は Qwen3 で実施する (Qwen4 は起動しない)。
             # 無効にするなら LLM_CODING_FALLBACK_ALT=0。Qwen3 の文脈長 (--max-model-len) は下の値。
             - {name: LLM_CHAT_ALT_MAX_LEN, value: "24576"}
-            # Qwen4 の確保先 (MachineSet:Deployment を、先頭から試す順)。watcher の GPU_TARGETS と同じ値にすること。
+            # Qwen4 の確保先 (MachineSet:Deployment を、先頭から試す順)。watcher の GPU_TARGETS と同じ値にすること
+            # (aiagent-watcher.sh deploy が、この値から、CronJob の env と、MachineSet の権限 (Role) を作る)。
             # 状態の確認 (/api/v1/llm/coding/status) と、起動の要求 (/up) が使う。
-            - {name: GPU_TARGETS, value: "ocp-bxfrr-gpu-us-east-2a:vllm-qwen4-35b-a3b-2a,ocp-bxfrr-gpu-us-east-2c-g6e:vllm-qwen4-35b-a3b-2c,ocp-bxfrr-gpu-us-east-2b:vllm-qwen4-35b-a3b"}
+            # 並びは、安い順: g6e.12xlarge (L40S x4) → g6e.24xlarge → p4d.24xlarge (A100 x8)。AZ は、PVC (EBS) と同じ AZ のモデルへ対応づける。
+            # -g6e24 / -p4d の MachineSet は、script/gpu-machinesets.sh apply で作る。GPU 1 枚の MachineSet (-gpu) は入れない (廃止)。
+            - name: GPU_TARGETS
+              value: >-
+                ocp-bxfrr-gpu-us-east-2a:vllm-qwen4-35b-a3b-2a,
+                ocp-bxfrr-gpu-us-east-2c-g6e:vllm-qwen4-35b-a3b-2c,
+                ocp-bxfrr-gpu-us-east-2b:vllm-qwen4-35b-a3b,
+                ocp-bxfrr-gpu-us-east-2a-g6e24:vllm-qwen4-35b-a3b-2a,
+                ocp-bxfrr-gpu-us-east-2c-g6e24:vllm-qwen4-35b-a3b-2c,
+                ocp-bxfrr-gpu-us-east-2b-g6e24:vllm-qwen4-35b-a3b,
+                ocp-bxfrr-gpu-us-east-2a-p4d:vllm-qwen4-35b-a3b-2a,
+                ocp-bxfrr-gpu-us-east-2c-p4d:vllm-qwen4-35b-a3b-2c,
+                ocp-bxfrr-gpu-us-east-2b-p4d:vllm-qwen4-35b-a3b
+            # 全ての候補が容量不足のときの再試行。確保できるまで課金は発生しない。確保後は、ENSURE_HOURS で自動停止する。
+            - {name: ENSURE_MAX_ATTEMPTS, value: "6"}
+            - {name: ENSURE_RETRY_MINUTES, value: "20"}
             - {name: ENSURE_HOURS, value: "4"}               # 起動した Qwen4 を、この時間で自動停止する (課金を残さない)
             - {name: ENSURE_MAX_HOURS, value: "12"}
             # Claude (Sonnet) に戻すとき: 次の 3 行を追加する (LLM_CODING_* より CODING_LLM_PROVIDER が優先される)。

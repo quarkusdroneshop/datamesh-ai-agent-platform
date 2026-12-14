@@ -850,9 +850,22 @@ def _set_expiry(ms: str, hours: float) -> None:
 def ensure_main() -> int:
     """Qwen4 (GPU ノードとモデル) を起動して残す。Ready になるまで待つ。確保できなければ非 0 で終わる (理由はログと Job の失敗に出る)。"""
     hours = min(float(os.getenv("ENSURE_HOURS", "4")), float(os.getenv("ENSURE_MAX_HOURS", "12")))
-    owner = node_up()
+    # 容量不足は、時間で変わる (30 分後に空くことがある)。全ての候補 (GPU_TARGETS の順) が駄目でも、
+    # ENSURE_RETRY_MINUTES 待って、ENSURE_MAX_ATTEMPTS 回まで、先頭から試し直す。既定は 1 回 (従来どおり)。
+    attempts = max(1, int(os.getenv("ENSURE_MAX_ATTEMPTS", "1")))
+    wait_min = max(0.0, float(os.getenv("ENSURE_RETRY_MINUTES", "0")))
+    owner = None
+    for n in range(1, attempts + 1):
+        if attempts > 1:
+            log(f"確保の試行 {n}/{attempts}")
+        owner = node_up()
+        if owner is not None:
+            break
+        if n < attempts:
+            log(f"全ての候補で確保できませんでした。{wait_min:g} 分後に、もう一度試します (課金は、確保できるまで発生しません)")
+            time.sleep(wait_min * 60)
     if owner is None:
-        log("確保できませんでした (全ての AZ で容量不足、または時間切れ)")
+        log(f"確保できませんでした (全ての AZ で容量不足、または時間切れ。{attempts} 回試しました)")
         return 1
     if not gpu_up():
         if owner:

@@ -100,6 +100,19 @@ def status() -> dict:
     return {"state": "stopped", "message": "Qwen4 は停止しています"}
 
 
+def retry_policy() -> tuple[int, float]:
+    """容量不足のときの、再試行の回数と間隔 (分)。環境変数 ENSURE_MAX_ATTEMPTS / ENSURE_RETRY_MINUTES。既定は 6 回、20 分おき (約 2 時間)。"""
+    attempts = max(1, min(int(os.getenv("ENSURE_MAX_ATTEMPTS", "6")), 24))
+    wait_min = max(1.0, min(float(os.getenv("ENSURE_RETRY_MINUTES", "20")), 120.0))
+    return attempts, wait_min
+
+
+def deadline_seconds(attempts: int, wait_min: float) -> int:
+    """Job の打ち切り: 1 回の試行 (全候補の確保 + ノード Ready 待ち) は、最大 90 分とみて、再試行の待ちを足す。"""
+    base = int(os.getenv("ENSURE_DEADLINE_SECONDS", "5400"))
+    return int(base + (attempts - 1) * (wait_min * 60 + 900))
+
+
 def request_up(hours: float | None = None) -> dict:
     """起動を要求する。既に使える、または起動中なら、何も作らない (二重に確保しない)。"""
     st = status()
@@ -113,15 +126,18 @@ def request_up(hours: float | None = None) -> dict:
     pod = {"metadata": {"labels": {ENSURE_LABEL: "true"}}, "spec": dict(tpl["spec"])}
     pod["spec"]["restartPolicy"] = "Never"
     containers = [dict(c) for c in pod["spec"]["containers"]]
-    env = [e for e in containers[0].get("env", []) if e.get("name") not in ("WATCHER_MODE", "ENSURE_HOURS")]
-    env += [{"name": "WATCHER_MODE", "value": "ensure"}, {"name": "ENSURE_HOURS", "value": str(h)}]
+    env = [e for e in containers[0].get("env", []) if e.get("name") not in
+           ("WATCHER_MODE", "ENSURE_HOURS", "ENSURE_RETRY_MINUTES", "ENSURE_MAX_ATTEMPTS")]
+    attempts, wait_min = retry_policy()
+    env += [{"name": "WATCHER_MODE", "value": "ensure"}, {"name": "ENSURE_HOURS", "value": str(h)},
+            {"name": "ENSURE_RETRY_MINUTES", "value": str(wait_min)}, {"name": "ENSURE_MAX_ATTEMPTS", "value": str(attempts)}]
     containers[0]["env"] = env
     pod["spec"]["containers"] = containers
     job = {
         "apiVersion": "batch/v1", "kind": "Job",
         "metadata": {"generateName": "datamesh-watcher-ensure-", "labels": {ENSURE_LABEL: "true"}},
         "spec": {"backoffLimit": 0, "ttlSecondsAfterFinished": 7200,
-                 "activeDeadlineSeconds": int(os.getenv("ENSURE_DEADLINE_SECONDS", "5400")), "template": pod},
+                 "activeDeadlineSeconds": deadline_seconds(attempts, wait_min), "template": pod},
     }
     ok, out = _k8s("POST", f"/apis/batch/v1/namespaces/{AGENT_NS}/jobs", job)
     if not ok:
