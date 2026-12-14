@@ -102,6 +102,18 @@ def _pg_mask(key: str, val):
     return t if not isinstance(t, str) or len(t) <= 80 else t[:80] + "…"
 
 
+def _pg_json(out: str):
+    """psql の出力から JSON の配列を取り出す。前後に別の文字 (警告など) が混ざっても読む。読めなければ None。"""
+    import json as _j
+    a, b = out.find("["), out.rfind("]")
+    if a < 0 or b < a:
+        return None
+    try:
+        return _j.loads(out[a:b + 1])
+    except ValueError:
+        return None
+
+
 def _pg_exec(site: str, pod: str, sql: str) -> tuple[bool, str]:
     """プライマリ Pod で、読み取り専用の psql を 1 回実行する。固定の SQL だけを渡すこと。"""
     prefix = site.upper()
@@ -126,16 +138,16 @@ def _pg_exec(site: str, pod: str, sql: str) -> tuple[bool, str]:
 
 
 def _pg_tables(site: str, pod: str) -> list[dict] | None:
-    import json as _j
     ok, out = _pg_exec(site, pod, "select coalesce(json_agg(t), '[]') from (select schemaname as s, relname as n, n_live_tup as rows, "
                                   "pg_total_relation_size(relid) as bytes from pg_stat_user_tables order by 1, 2) t")
     if not ok:
         log(f"{site}: テーブル一覧の取得失敗 (無視): {out[:120]}")
         return None
-    try:
-        tabs = _j.loads(out.strip() or "[]")[:_PG_MAX_TABLES]
-    except ValueError:
+    tabs = _pg_json(out)
+    if tabs is None:
+        log(f"{site}: テーブル一覧の出力を読めません (無視): {out.strip()[:120]!r}")
         return None
+    tabs = tabs[:_PG_MAX_TABLES]
     res = []
     for t in tabs:
         if not (_PG_IDENT.match(t["s"]) and _PG_IDENT.match(t["n"])):
@@ -144,17 +156,11 @@ def _pg_tables(site: str, pod: str) -> list[dict] | None:
         okc, oc_ = _pg_exec(site, pod, "select coalesce(json_agg(json_build_object('n', column_name, 't', data_type) order by ordinal_position), '[]') "
                                        f"from information_schema.columns where table_schema = '{t['s']}' and table_name = '{t['n']}'")
         if okc:
-            try:
-                item["columns"] = _j.loads(oc_.strip() or "[]")
-            except ValueError:
-                pass
+            item["columns"] = _pg_json(oc_) or []
         if not _PG_SAMPLE_TABLES or t["n"] in _PG_SAMPLE_TABLES:
             oks, os_ = _pg_exec(site, pod, f"select coalesce(json_agg(r), '[]') from (select * from \"{t['s']}\".\"{t['n']}\" limit {_PG_SAMPLE_ROWS}) r")
             if oks:
-                try:
-                    item["sample"] = [{k: _pg_mask(k, v) for k, v in row.items()} for row in _j.loads(os_.strip() or "[]")]
-                except ValueError:
-                    pass
+                item["sample"] = [{k: _pg_mask(k, v) for k, v in row.items()} for row in (_pg_json(os_) or [])]
         res.append(item)
     return res
 

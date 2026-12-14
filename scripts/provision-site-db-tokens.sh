@@ -8,7 +8,7 @@ set -e
 #
 #              権限 (サイトの namespace 内だけ。ClusterRole は付けない):
 #                - pods: get / list
-#                - pods/exec: create   ← Pod の中でコマンドを実行できる権限。watcher のコードは
+#                - pods/exec: get, create   ← (get は WebSocket 方式の exec に必要) Pod の中でコマンドを実行できる権限。watcher のコードは
 #                                        固定の読み取り SQL (SET default_transaction_read_only=on) しか
 #                                        実行しないが、トークンの持ち主は、この namespace の Pod で
 #                                        任意のコマンドを実行できる。トークンの扱いに注意すること。
@@ -45,7 +45,7 @@ kind: Role
 metadata: {name: ${SA}, namespace: ${SITE_NAMESPACE}}
 rules:
   - {apiGroups: [""], resources: [pods], verbs: [get, list]}
-  - {apiGroups: [""], resources: [pods/exec], verbs: [create]}
+  - {apiGroups: [""], resources: [pods/exec], verbs: [get, create]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
