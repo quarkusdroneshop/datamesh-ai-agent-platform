@@ -80,9 +80,10 @@ def test_graph_clamp_and_role(monkeypatch):
         from agent.orchestrator import graph as G
     except Exception as e:  # noqa: BLE001  (依存が壊れた環境では検査できない)
         pytest.skip(f"graph を import できません: {e}")
-    assert G._clamp_tool_agent_max_tokens(8192, "coding") == 2048          # Claude 未設定なら、従来の上限
+    # Coding は、モデルに関わらず、別の上限 (長いファイルを write_file の引数に書くため。2048 だと content が切れる)
+    assert G._clamp_tool_agent_max_tokens(1024, "coding") == 8192
     monkeypatch.setenv("CODING_LLM_PROVIDER", "anthropic")
-    assert G._clamp_tool_agent_max_tokens(1024, "coding") == 8192          # Claude のときだけ、別の上限
+    assert G._clamp_tool_agent_max_tokens(1024, "coding") == 8192
     assert G._clamp_tool_agent_max_tokens(8192, "workflow") == 2048        # 他の Agent は変わらない
     assert G._llm_role("coding") == "coding" and G._llm_role("workflow") == "chat"
 

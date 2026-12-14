@@ -552,14 +552,14 @@ def _partial_result_notice(new_messages: list, context_length_error: bool = True
 
 
 def _compact_budget_chars() -> int:
-    """コーディング担当の会話の文字数の上限。既定 60000 文字 (日本語・コードで、約 2 万〜3 万トークン)。0 で無効。"""
+    """コーディング担当の会話の文字数の上限。既定 100000 文字 (日本語・コードで、約 4 万トークン)。0 で無効。"""
     try:
-        return int(os.getenv("CODING_CONTEXT_BUDGET_CHARS", "60000"))
+        return int(os.getenv("CODING_CONTEXT_BUDGET_CHARS", "100000"))
     except ValueError:
-        return 60000
+        return 100000
 
 
-_COMPACT_KEEP_RECENT = 8   # 直近のツール結果は、そのまま残す件数
+_COMPACT_KEEP_RECENT = 12  # 直近のツール結果は、そのまま残す件数
 
 
 def _message_chars(m) -> int:
@@ -1008,8 +1008,9 @@ _TOOL_AGENT_MAX_TOKENS_CAP = 2048
 
 
 def _clamp_tool_agent_max_tokens(requested_max_tokens: int, agent_name: str = "") -> int:
-    # Coding Agent を Claude で動かすときは、ファイル全体を書けるよう、画面の設定とは別の上限を使う
-    if agent_name == "coding" and coding_uses_claude():
+    # Coding Agent は、モデルに関わらず、ファイル全体を write_file の引数に書くので、画面の設定とは別の上限を使う。
+    # (2048 に絞ると、長いファイルの content が途中で切れ、引数が欠けた呼び出しになる)
+    if agent_name == "coding":
         return coding_max_tokens()
     return min(requested_max_tokens, _TOOL_AGENT_MAX_TOKENS_CAP)
 
