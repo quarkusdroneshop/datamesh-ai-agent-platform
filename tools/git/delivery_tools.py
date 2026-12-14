@@ -136,6 +136,9 @@ def _git_env(token: str) -> dict[str, str]:
 
 
 def _git(args: list[str], cwd: str | None, token: str) -> tuple[bool, str]:
+    if cwd and not os.path.isdir(cwd):
+        return False, (f"リポジトリのディレクトリ '{cwd}' がありません。先に git_clone_repo で clone し、"
+                       "その結果に出た path をそのまま使ってください (git が無いのではありません)")
     try:
         r = subprocess.run(["git", *args], cwd=cwd, env=_git_env(token), capture_output=True, text=True,
                            timeout=_GIT_TIMEOUT_SECONDS, check=False)

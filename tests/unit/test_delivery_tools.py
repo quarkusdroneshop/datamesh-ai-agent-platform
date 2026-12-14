@@ -1,5 +1,6 @@
 """Git Delivery Tool (clone / push / PR) の単体テスト。外部との通信は、すべて差し替える。"""
 import base64
+import os
 import subprocess
 
 import pytest
@@ -85,6 +86,8 @@ class _Run:
         self.calls.append({"cmd": cmd, "cwd": cwd, "env": env})
         if self.fail_on and self.fail_on in cmd:
             return subprocess.CompletedProcess(cmd, 1, "", f"fatal: {TOKEN} denied")
+        if cmd[:2] == ["git", "clone"]:
+            os.makedirs(cmd[-1], exist_ok=True)          # 本物の clone と同じく、宛先を作る
         return subprocess.CompletedProcess(cmd, 0, self.stdout, "")
 
 

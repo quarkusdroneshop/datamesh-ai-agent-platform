@@ -34,7 +34,14 @@ def _validate_repo_path(repo_path: str) -> tuple[bool, str]:
     return False, f"リポジトリパス '{repo_path}' は許可されていません (allowed: {_ALLOWED_ROOTS})"
 
 
+def _missing_dir_message(cwd: str) -> str:
+    return (f"リポジトリのディレクトリ '{cwd}' がありません。先に git_clone_repo で clone し、"
+            "その結果に出た path をそのまま使ってください (git が無いのではありません)")
+
+
 def _run_git(args: list[str], cwd: str, timeout: int = 30) -> tuple[bool, str]:
+    if cwd and not os.path.isdir(cwd):
+        return False, _missing_dir_message(cwd)
     try:
         result = subprocess.run(
             [_GIT_CMD, *args], cwd=cwd,
