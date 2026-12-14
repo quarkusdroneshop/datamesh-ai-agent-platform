@@ -82,6 +82,11 @@ def test_coding_intent(text):
     "サービスのオンボーディングを進めて",
     "クラスタ移行の手順を確認したい",
     "orders-up が止まったので復旧手順を実行して",
+    "GPUを8時間確保して",
+    "GPUの状況は？",
+    "GPU を延長して",
+    "Qwen4 を起動して",
+    "GPUを停止して",
 ])
 def test_workflow_intent(text):
     assert classify_intent(text) == "workflow"

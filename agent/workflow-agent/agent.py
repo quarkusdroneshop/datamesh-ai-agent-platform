@@ -15,6 +15,7 @@ from langgraph.prebuilt import create_react_agent
 
 from agent.common.llm import get_llm
 from tools.governance import check_required_config
+from tools.gpu import gpu_down, gpu_extend, gpu_status, gpu_up
 from tools.openshift.openshift_tools import (
     apply_manifest,
     get_deployment_status,
@@ -50,10 +51,11 @@ _READ_TOOLS = [
     get_pod_logs,
     get_deployment_status,
     get_events,
+    gpu_status,
 ]
 
 # クラスターを変更する (承認後に実行)
-_WRITE_TOOLS = [restart_deployment, scale_deployment, apply_manifest]
+_WRITE_TOOLS = [restart_deployment, scale_deployment, apply_manifest, gpu_up, gpu_extend, gpu_down]
 
 WORKFLOW_TOOLS = _READ_TOOLS + _WRITE_TOOLS
 

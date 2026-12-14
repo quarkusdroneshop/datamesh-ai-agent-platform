@@ -1,6 +1,14 @@
 # チャットから GPU ノードを確保・解放するツールの設計
 
-状態: 設計 (未実装)。作成日: 2026-12-13。
+状態: 実装済み (2026-12-14)。作成日: 2026-12-13。
+
+> **2026-12-14 の変更 (この設計からの差分)**
+> - ツールは、`gpu_status` / `gpu_up` / `gpu_extend` / `gpu_down` の 4 つ (`tools/gpu/gpu_tools.py`、Workflow Agent)。`gpu_extend` を追加した。
+> - 確保は、`coding_gpu.request_up` が作る ensure Job が行う。容量不足なら、`ENSURE_RETRY_MINUTES` 待って `ENSURE_MAX_ATTEMPTS` 回まで再試行する。
+> - 確保先は、安い順の 9 候補 (g6e.12xlarge → g6e.24xlarge → p4d.24xlarge、各 3 AZ)。`GPU_TARGETS` (Orchestrator の env) が唯一の定義。
+>   MachineSet は `quarkusdroneshop-ansible/script/gpu-machinesets.sh`、権限 (Role) は `aiagent-watcher.sh deploy` が、`GPU_TARGETS` から作る。
+> - **第 2 優先 (3.1.1 の `g6e.2xlarge` + Qwen3) は、廃止した。** 1 枚 GPU の MachineSet (`-gpu`) と Qwen3 は、起動しない。
+> - 延長・停止は、所有者が ensure (`coding-ensure`) のものだけを対象にする。人が手で増やしたものは、触らない。
 
 ## 1. 目的
 

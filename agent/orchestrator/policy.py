@@ -30,7 +30,8 @@ CODE_WRITER_TOOLS = ["write_file", "git_commit", "git_clone_repo", "git_push_bra
 DEFAULT_POLICY = {
     # restart / scale は、これまで承認だけで、ロールは問われなかった。承認できるのは APPROVER_ROLES (既定 admin)
     # だけなので、挙動は変わらないが、code-writer に承認を許すため、admin だけに明示する。
-    "admin_only": ["delete_kafka_topic", "apply_manifest", "restart_deployment", "scale_deployment"],
+    "admin_only": ["delete_kafka_topic", "apply_manifest", "restart_deployment", "scale_deployment",
+                   "gpu_up", "gpu_extend", "gpu_down"],
     "deny": [],
     "allow_roles": {t: [CODE_WRITER_ROLE] for t in CODE_WRITER_TOOLS},
 }
