@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from agent.orchestrator.approval import approval_reply
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.postgres import PostgresSaver
 from pydantic import BaseModel
@@ -511,12 +512,14 @@ def approve(req: ApprovalRequest, request: Request):
 
     try:
         result = _graph.invoke(None, config=config)
-        last_message = result["messages"][-1]
-        reply = last_message.content if hasattr(last_message, "content") else str(last_message)
+        fallback = None
+        if not isinstance(result, dict) or not result.get("messages"):
+            fallback = _graph.get_state(config).values      # None や messages 無しのときは、保存済みの状態を見る
+        reply, needs_approval = approval_reply(result, fallback)
         # 承認のあとに、さらに承認が必要な操作が続くことがある (clone → 変更 → push → PR → マージ など)。
         # 呼び出し側 (Developer Hub のウィザード) が、承認を繰り返すかを判断できるように返す。
         return {"thread_id": req.thread_id, "status": "approved", "reply": reply,
-                "requires_approval": bool(result.get("requires_approval", False))}
+                "requires_approval": needs_approval}
     except Exception as e:
         log.error("approval_resume_failed", error=str(e))
         raise HTTPException(500, f"承認後の実行エラー: {e!s}")
