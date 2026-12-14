@@ -74,24 +74,62 @@ def snapshot_site(site: str) -> dict | None:
     return snap
 
 
+_CFG_KEYS = ("topic.prefix", "slot.name", "publication.name", "schema.include.list", "table.include.list", "plugin.name")
+
+
+def _connect_pods(site: str) -> dict[str, dict]:
+    """KafkaConnect の Pod (名前 → ノード・再起動回数・起動時刻)。読めなくても他の情報は送る。"""
+    ok, res = _site_api_get(site, f"/api/v1/namespaces/{NAMESPACE}/pods?labelSelector=strimzi.io/kind%3DKafkaConnect")
+    if not ok:
+        log(f"{site}: Connect Pod 取得失敗 (無視): {str(res)[:120]}")
+        return {}
+    out = {}
+    for i in res.get("items", []):
+        cs = (i.get("status", {}).get("containerStatuses") or [])
+        out[i["metadata"]["name"]] = {
+            "name": i["metadata"]["name"],
+            "node": i.get("spec", {}).get("nodeName", ""),
+            "ip": i.get("status", {}).get("podIP", ""),
+            "phase": i.get("status", {}).get("phase", ""),
+            "restarts": sum(c.get("restartCount", 0) for c in cs),
+            "started": i.get("status", {}).get("startTime", ""),
+            "cluster": (i["metadata"].get("labels") or {}).get("strimzi.io/cluster", ""),
+        }
+    return out
+
+
 def _connectors(site: str) -> list[dict] | None:
-    """Strimzi の KafkaConnector (Debezium など) の状態。読み取りに失敗しても Route/Deployment の監視は止めない。"""
+    """Strimzi の KafkaConnector (Debezium など) の状態。読み取りに失敗しても Route/Deployment の監視は止めない。
+    spec.config にはパスワードが入るため、送るのは表示に必要なキーだけ (config 全体は送らない)。"""
     ok, res = _site_api_get(site, f"/apis/kafka.strimzi.io/v1beta2/namespaces/{NAMESPACE}/kafkaconnectors")
     if not ok:
         log(f"{site}: KafkaConnector 取得失敗 (無視): {str(res)[:120]}")
         return None
+    pods = _connect_pods(site) if res.get("items") else {}
     out = []
     for i in res.get("items", []):
         st = i.get("status", {}) or {}
         cs = st.get("connectorStatus", {}) or {}
+        conn = cs.get("connector") or {}
         ready = next((c for c in st.get("conditions", []) if c.get("type") == "Ready"), {})
+        cfg = i.get("spec", {}).get("config", {}) or {}
+        wid = conn.get("worker_id", "")
+        pod = pods.get(wid.split(".")[0]) if wid else None
         out.append({
             "name": i["metadata"]["name"],
             "cluster": (i["metadata"].get("labels") or {}).get("strimzi.io/cluster", ""),
             "class": i.get("spec", {}).get("class", ""),
-            "state": (cs.get("connector") or {}).get("state", ""),
+            "state": conn.get("state", ""),
             "ready": ready.get("status", ""),
-            "tasks": [{"id": t.get("id"), "state": t.get("state", ""), "trace": (t.get("trace") or "")[:300]} for t in cs.get("tasks", [])],
+            "version": conn.get("version", ""),
+            "type": cs.get("type", ""),
+            "tasksMax": st.get("tasksMax") or i.get("spec", {}).get("tasksMax"),
+            "topics": (st.get("topics") or [])[:50],
+            "worker": wid.split(".")[0],
+            "config": {k: str(cfg[k])[:200] for k in _CFG_KEYS if k in cfg},
+            "pod": pod,
+            "tasks": [{"id": t.get("id"), "state": t.get("state", ""), "worker": (t.get("worker_id") or "").split(".")[0],
+                       "trace": (t.get("trace") or "")[:300]} for t in cs.get("tasks", [])],
         })
     return out
 
