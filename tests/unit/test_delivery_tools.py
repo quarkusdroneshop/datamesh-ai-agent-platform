@@ -183,6 +183,29 @@ class _Resp:
         return self._d
 
 
+@pytest.fixture(autouse=True)
+def _no_open_pr(monkeypatch):
+    """既定では、開いた PR は無いものとする (個別のテストで上書きする)。"""
+    monkeypatch.setattr(D, "_open_pull_request", lambda owner, repo, token: None)
+
+
+def test_second_pr_is_refused_and_points_to_merge(monkeypatch):
+    posted = []
+    monkeypatch.setattr(D, "_open_pull_request", lambda o, r, t: {"number": 1, "url": "https://github.com/quarkusdroneshop/app/pull/1"})
+    monkeypatch.setattr(D.httpx, "post", lambda *a, **k: posted.append(1))
+    r = D.github_create_pull_request.invoke({"owner": "quarkusdroneshop", "repo": "app", "head": "feature/second",
+                                             "title": "feat: second", "body": "x"})
+    assert r["success"] is False and not posted
+    assert "#1" in r["error"] and "github_merge_initial_pull_request" in r["error"] and "number=1" in r["error"]
+
+
+def test_created_pr_tells_the_agent_to_merge_next(monkeypatch):
+    monkeypatch.setattr(D.httpx, "post", lambda *a, **k: _Resp(201, {"html_url": "u", "number": 7}))
+    r = D.github_create_pull_request.invoke({"owner": "quarkusdroneshop", "repo": "app", "head": "feature/a",
+                                             "title": "feat: a", "body": "x"})
+    assert r["success"] and "number=7" in r["next"]
+
+
 def test_pr_posts_to_pulls_and_never_merges(monkeypatch):
     seen = {}
 

@@ -21,7 +21,8 @@
    ※ PR の前に、そのコードで run_maven の test が通っていないと、github_create_pull_request は拒否される。コードを直したら、もう一度 run_maven を実行する。
 7. 届ける: リポジトリが手元に無ければ git_clone_repo → 作業ブランチで実装・コミット → git_push_branch → github_create_pull_request。
    PR の説明には、どの FR-* / POST-* をどのファイル・テストで満たしたか、ビルド/テストの結果を書く。
-8. マージは、初期段階 (ウィザードが作ったばかりのリポジトリへの最初の PR) だけ、github_merge_initial_pull_request で行う。
+8. PR を作ったら、続けて (承認を受けて) すぐにマージする。PR を作った後に、別のブランチや 2 つ目の PR を作らない (作ると、マージできなくなる)。
+   マージは、初期段階 (ウィザードが作ったばかりのリポジトリへの最初の PR) だけ、github_merge_initial_pull_request で行う。
    他の PR があるリポジトリでは、このツールは拒否される。その場合は PR の URL を返し、人がマージするよう伝える。
 
 ## 厳守

@@ -233,6 +233,23 @@ def git_push_branch(repo_path: str, branch: str) -> dict[str, Any]:
         return {"success": False, "error": scrub(str(e), _token())}
 
 
+def _open_pull_request(owner: str, repo: str, token: str) -> dict[str, Any] | None:
+    """開いた PR があれば、その番号と URL を返す。一覧を取れないときは、None (作成を止めない)。"""
+    try:
+        lst = httpx.get(f"{_API_BASE}/repos/{owner}/{repo}/pulls",
+                        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                                 "X-GitHub-Api-Version": "2022-11-28"},
+                        params={"state": "open", "per_page": 5}, timeout=_HTTP_TIMEOUT_SECONDS, follow_redirects=False)
+        if lst.status_code != 200:
+            return None
+        items = lst.json()
+        if isinstance(items, list) and items:
+            return {"number": items[0].get("number"), "url": items[0].get("html_url")}
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 @tool
 def github_create_pull_request(owner: str, repo: str, head: str, title: str, body: str = "",
                                base: str = "main") -> dict[str, Any]:
@@ -266,6 +283,15 @@ def github_create_pull_request(owner: str, repo: str, head: str, title: str, bod
         token = _token()
         if not token:
             return {"success": False, "error": "CODING_GITHUB_TOKEN が未設定です"}
+        # 1 回の依頼で作る PR は 1 つ。開いた PR が既にあるなら、2 つ目を作らず、そのマージへ導く
+        # (2 つ目を作ると、「唯一の PR」ではなくなり、初期段階のマージ github_merge_initial_pull_request が拒否される)
+        existing = _open_pull_request(owner, repo, token)
+        if existing:
+            return {"success": False, "error": (
+                f"このリポジトリには、開いた PR #{existing['number']} ({existing['url']}) が既にあります。"
+                "2 つ目の PR は作りません。ウィザードが作ったばかりのリポジトリなら、"
+                f"github_merge_initial_pull_request(owner, repo, number={existing['number']}) でマージして、報告して終わってください。"
+                "コードを直したいときは、同じブランチへ、コミットして push してください (PR に反映されます)。")}
         r = httpx.post(
             f"{_API_BASE}/repos/{owner}/{repo}/pulls",
             headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
@@ -290,7 +316,9 @@ def github_create_pull_request(owner: str, repo: str, head: str, title: str, bod
             return {"success": False, "error": f"PR の作成に失敗しました (HTTP {r.status_code}): {scrub(msg, token)}{hint}"}
         data = r.json()
         log.warning("github_create_pull_request.executed", owner=owner, repo=repo, head=head, number=data.get("number"))
-        return {"success": True, "url": data.get("html_url"), "number": data.get("number")}
+        return {"success": True, "url": data.get("html_url"), "number": data.get("number"),
+                "next": (f"次に、ウィザードが作ったばかりのリポジトリなら github_merge_initial_pull_request(number={data.get('number')}) "
+                         "でマージして、報告して終わってください。2 つ目の PR は作らないでください。")}
     except Exception as e:  # noqa: BLE001
         log.error("github_create_pull_request.failed", error=scrub(str(e), _token()))
         return {"success": False, "error": scrub(str(e), _token())}
