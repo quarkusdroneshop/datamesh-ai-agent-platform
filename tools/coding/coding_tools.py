@@ -17,6 +17,7 @@ import structlog
 import yaml
 from langchain_core.tools import tool
 
+from tools.coding import build_gate
 from tools.filesystem.filesystem_tools import _MAX_FILE_SIZE_BYTES, _resolve_safe
 
 log = structlog.get_logger(__name__)
@@ -92,7 +93,9 @@ def build_maven_command(repo: Path, goal: str) -> list[str]:
     if goal not in _ALLOWED_MAVEN_GOALS:
         raise ValueError(f"許可されていないゴールです: {goal} (使えるのは {', '.join(sorted(_ALLOWED_MAVEN_GOALS))})")
     exe = str(repo / "mvnw") if (repo / "mvnw").is_file() else "mvn"
-    return [exe, "-B", "-ntp", goal]
+    # 依存の保存先は、書き込める /workspace の下 (OpenShift の任意 UID では、ホームに書けない)。
+    local_repo = os.getenv("MAVEN_REPO_LOCAL", "/workspace/.m2/repository")
+    return [exe, "-B", "-ntp", f"-Dmaven.repo.local={local_repo}", goal]
 
 
 @tool
@@ -114,6 +117,8 @@ def run_maven(repo_path: str, goal: str = "test") -> dict[str, Any]:
         cmd = build_maven_command(repo, goal)
         r = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, timeout=_MAVEN_TIMEOUT_SECONDS, check=False)
         out = (r.stdout + "\n" + r.stderr).strip()
+        if r.returncode == 0 and goal in ("test", "verify"):
+            build_gate.mark_passed(repo)
         return {"success": True, "goal": goal, "passed": r.returncode == 0, "exit_code": r.returncode,
                 "output_tail": out[-_OUTPUT_TAIL_CHARS:]}
     except subprocess.TimeoutExpired:

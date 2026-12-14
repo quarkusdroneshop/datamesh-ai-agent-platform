@@ -26,6 +26,7 @@ import httpx
 import structlog
 from langchain_core.tools import tool
 
+from tools.coding import build_gate
 from tools.git.git_tools import _validate_repo_path
 
 log = structlog.get_logger(__name__)
@@ -252,6 +253,10 @@ def github_create_pull_request(owner: str, repo: str, head: str, title: str, bod
             return {"success": False, "error": f"base ブランチ名が不正です: {base!r}"}
         if not title.strip() or len(title) > _MAX_TITLE or len(body) > _MAX_BODY:
             return {"success": False, "error": f"title は 1〜{_MAX_TITLE} 文字、body は {_MAX_BODY} 文字以内にしてください"}
+        # 壊れたコードの PR を作らない。そのコードで、Maven のテストが通ったことを要求する
+        not_built = build_gate.check(_workspace_root() / repo)
+        if not_built:
+            return {"success": False, "error": not_built}
         token = _token()
         if not token:
             return {"success": False, "error": "CODING_GITHUB_TOKEN が未設定です"}

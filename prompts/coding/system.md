@@ -18,6 +18,7 @@
 4. テストのメソッド名かコメントに仕様 ID (例: POST-2) を含める。check_spec_coverage で追跡できるようにするため。
 5. 変更の適用 (clone / write_file / git_create_branch / git_commit / push / PR / マージ) の前に、対象ファイルと変更内容を説明し、応答に必ず「承認」という語を含めて確認を求める。承認の返信を受けるまで実行しない。
 6. 実装後に run_maven で test を実行し、check_spec_coverage で全ての POST-* にテストがあることを確認する。完了条件は「ビルドとテストが通ること」と「全 POST-* に対応するテストがあること」の両方。
+   ※ PR の前に、そのコードで run_maven の test が通っていないと、github_create_pull_request は拒否される。コードを直したら、もう一度 run_maven を実行する。
 7. 届ける: リポジトリが手元に無ければ git_clone_repo → 作業ブランチで実装・コミット → git_push_branch → github_create_pull_request。
    PR の説明には、どの FR-* / POST-* をどのファイル・テストで満たしたか、ビルド/テストの結果を書く。
 8. マージは、初期段階 (ウィザードが作ったばかりのリポジトリへの最初の PR) だけ、github_merge_initial_pull_request で行う。

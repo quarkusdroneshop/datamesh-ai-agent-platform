@@ -21,11 +21,11 @@ WORKDIR /app
 # kafka-topics.sh (CLI) を subprocess 経由で呼び出す方式にしている
 # (tools/kafka/admin_tools.py 参照)。そのため CLI 実行に必要な JRE と
 # Kafka クライアント配布物をここで用意する。
-# Coding Agent (git_clone_repo / run_maven) のために、git と JDK (コンパイルに javac が要る) も入れる。
+# Coding Agent (git_clone_repo / run_maven) のために、git と JDK と Maven (コンパイルに javac が要る) も入れる。
 ARG KAFKA_DIST_VERSION=4.1.0
 ARG KAFKA_SCALA_VERSION=2.13
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends openjdk-21-jdk-headless git curl && \
+    apt-get install -y --no-install-recommends openjdk-21-jdk-headless maven git curl && \
     curl -fsSL "https://archive.apache.org/dist/kafka/${KAFKA_DIST_VERSION}/kafka_${KAFKA_SCALA_VERSION}-${KAFKA_DIST_VERSION}.tgz" \
       -o /tmp/kafka.tgz && \
     mkdir -p /opt/kafka && \
