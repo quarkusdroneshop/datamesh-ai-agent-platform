@@ -71,7 +71,57 @@ def snapshot_site(site: str) -> dict | None:
     conns = _connectors(site)
     if conns is not None:       # Strimzi KafkaConnector を持たないサイト (読めない/無い) は送らない
         snap["connectors"] = conns
+    pg = _postgres(site)
+    if pg is not None:
+        snap["postgres"] = pg
     return snap
+
+
+_PGL = "postgres-operator.crunchydata.com"
+
+
+def _postgres(site: str) -> list[dict] | None:
+    """Crunchy PGO の PostgresCluster の状態 (Pod・CPU/メモリ・PVC 容量・バックアップ)。DB には接続しない。"""
+    ok, res = _site_api_get(site, f"/apis/{_PGL}/v1beta1/namespaces/{NAMESPACE}/postgresclusters")
+    if not ok:
+        log(f"{site}: PostgresCluster 取得失敗 (無視): {str(res)[:120]}")
+        return None
+    out = []
+    for c in res.get("items", []):
+        name = c["metadata"]["name"]
+        sel = f"{_PGL}/cluster%3D{name}"
+        st, sp = c.get("status", {}) or {}, c.get("spec", {}) or {}
+        okp, pods = _site_api_get(site, f"/api/v1/namespaces/{NAMESPACE}/pods?labelSelector={sel}")
+        usage = _pod_usage(site, sel)
+        plist = []
+        for i in (pods.get("items", []) if okp else []):
+            cs = i.get("status", {}).get("containerStatuses") or []
+            lab = i["metadata"].get("labels") or {}
+            plist.append({
+                "name": i["metadata"]["name"],
+                "role": lab.get(f"{_PGL}/role") or ("repo-host" if "repo-host" in i["metadata"]["name"] else "backup" if "backup" in i["metadata"]["name"] else ""),
+                "phase": i.get("status", {}).get("phase", ""),
+                "ready": f"{sum(1 for x in cs if x.get('ready'))}/{len(cs)}",
+                "restarts": sum(x.get("restartCount", 0) for x in cs),
+                "node": i.get("spec", {}).get("nodeName", ""),
+                "started": i.get("status", {}).get("startTime", ""),
+                **usage.get(i["metadata"]["name"], {}),
+            })
+        okv, pvcs = _site_api_get(site, f"/api/v1/namespaces/{NAMESPACE}/persistentvolumeclaims?labelSelector={sel}")
+        pv = [{"name": v["metadata"]["name"], "phase": v.get("status", {}).get("phase", ""),
+               "capacity": (v.get("status", {}).get("capacity") or {}).get("storage", "")} for v in (pvcs.get("items", []) if okv else [])]
+        okj, jobs = _site_api_get(site, f"/apis/batch/v1/namespaces/{NAMESPACE}/jobs?labelSelector={sel}")
+        done = [j for j in (jobs.get("items", []) if okj else []) if "backup" in j["metadata"]["name"] and j.get("status", {}).get("succeeded")]
+        last = max((j["status"].get("completionTime", "") for j in done), default="")
+        out.append({
+            "name": name,
+            "version": sp.get("postgresVersion"),
+            "instances": [{"name": x.get("name"), "ready": x.get("readyReplicas", 0) or 0, "replicas": x.get("replicas", 0) or 0} for x in st.get("instances", [])],
+            "pgbouncer": bool(sp.get("proxy", {}).get("pgBouncer")),
+            "monitoring": bool(sp.get("monitoring")),
+            "pods": plist, "pvcs": pv, "backup_last": last,
+        })
+    return out
 
 
 _CFG_KEYS = ("topic.prefix", "slot.name", "publication.name", "schema.include.list", "table.include.list", "plugin.name")
@@ -93,9 +143,9 @@ def _qty(v: str, kind: str) -> float | None:
         return None
 
 
-def _pod_usage(site: str) -> dict[str, dict]:
-    """metrics.k8s.io から Connect Pod の CPU(ミリコア)・メモリ(MiB)。読めなければ空 (他の情報は送る)。"""
-    ok, res = _site_api_get(site, f"/apis/metrics.k8s.io/v1beta1/namespaces/{NAMESPACE}/pods?labelSelector=strimzi.io/kind%3DKafkaConnect")
+def _pod_usage(site: str, selector: str = "strimzi.io/kind%3DKafkaConnect") -> dict[str, dict]:
+    """metrics.k8s.io から Pod の CPU(ミリコア)・メモリ(MiB)。読めなければ空 (他の情報は送る)。"""
+    ok, res = _site_api_get(site, f"/apis/metrics.k8s.io/v1beta1/namespaces/{NAMESPACE}/pods?labelSelector={selector}")
     if not ok:
         log(f"{site}: Pod メトリクス取得失敗 (無視): {str(res)[:120]}")
         return {}
@@ -306,16 +356,34 @@ def _machine_state(ms: str) -> tuple[str, str]:
     return "", ""
 
 
+GPU_EVENTS: dict[str, dict] = {}      # MachineSet → 直近の GPU 起動の状況 (定期実行の報告にまとめて載せる)
+_GPU_JA = {"waiting": "待機が滞っています", "timeout": "確保できませんでした", "ready": "起動しました"}
+
+
 def _notify_gpu(ms: str, state: str, waited: int) -> None:
-    """GPU ノードの起動が滞っていることを Console に通知する (提案として表示される)。失敗しても処理は続ける。"""
+    """GPU ノードの起動の状況を記録する。Console の承認には出さず、定期実行の報告 (AI チャットの履歴) にまとめて載せる。"""
     try:
         phase, msg = _machine_state(ms)
-        r = httpx.post(CONSOLE + "/api/watch/gpu-stall", headers={"X-Console-Token": TOKEN}, timeout=10, json=dict(
-            machineSet=ms, job=os.getenv("HOSTNAME", "watcher")[:63].lower(), state=state, waitedSeconds=int(waited),
-            limitSeconds=GPU_NODE_WAIT, progress=_node_progress(), machinePhase=phase, machineMessage=msg))
-        log(f"Console へ GPU 起動の通知: {state} ({r.status_code})")
-    except Exception as e:
-        log(f"Console への通知に失敗しました (処理は続けます): {str(e)[:80]}")
+    except Exception as e:  # noqa: BLE001
+        phase, msg = "", ""
+        log(f"マシンの状態を取得できません (処理は続けます): {str(e)[:80]}")
+    GPU_EVENTS[ms] = {"state": state, "waited": int(waited), "phase": phase, "msg": msg, "progress": _node_progress()}
+    log(f"GPU 起動の状況を記録: {ms} {state} ({int(waited)} 秒)")
+
+
+def gpu_summary() -> list[str]:
+    """この実行で起きた GPU 起動の滞りを、報告用の行にまとめる (無ければ空)。起動できた分は、滞った場合だけ載せる。"""
+    out = []
+    for ms, e in GPU_EVENTS.items():
+        if e["state"] == "ready" and e["waited"] < GPU_STALL_NOTICE:
+            continue
+        line = f"GPU {ms}: {_GPU_JA.get(e['state'], e['state'])} ({e['waited'] // 60} 分{e['waited'] % 60:02d} 秒待機)"
+        if e["phase"]:
+            line += f" / マシンの状態: {e['phase']}"
+        if e["msg"] and e["state"] != "ready":
+            line += f" / 理由: {e['msg'][:120]}"
+        out.append(line)
+    return out
 
 
 _GIVE_UP_REASONS = ("InsufficientInstanceCapacity", "VcpuLimitExceeded", "InstanceLimitExceeded")
@@ -816,7 +884,11 @@ def reap_expired() -> None:
 
 def main() -> int:
     if os.getenv("WATCHER_MODE") == "ensure":
-        return ensure_main()
+        rc = ensure_main()
+        lines = gpu_summary()
+        if lines:                                   # ensure の実行でも、GPU 起動の滞りは AI チャットの履歴に残す
+            report_to_chat(["Qwen4 の確保 (ensure)"] + lines, failed=rc != 0)
+        return rc
     reap_expired()
     if not TOKEN:
         log("DATAMESH_CONSOLE_TOKEN が未設定です")
@@ -840,6 +912,7 @@ def main() -> int:
         enrich_with_llm()
     if not results:
         results = ["全サイトのスナップショット取得に失敗しました"]
+    results += gpu_summary()
     report_to_chat(results, failed=sent < len(SITES), titles=open_proposal_titles())
     return 0 if sent else 1
 
