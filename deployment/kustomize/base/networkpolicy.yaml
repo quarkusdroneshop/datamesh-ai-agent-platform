@@ -68,6 +68,17 @@ spec:
               app: vllm-qwen3-32b
       ports:
         - port: 8000
+    # Coding Agent の LLM (Qwen4)。AZ ごとの Deployment (vllm-qwen4-35b-a3b[-2a|-2c]) を、Service vllm-qwen4 が束ねる。
+    # Pod のラベルは llm-family: qwen4 (app は AZ ごとに違うので、これで選ぶ)。許可が無いと、Orchestrator から接続できない (ConnectTimeout)。
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ai-model-serving
+          podSelector:
+            matchLabels:
+              llm-family: qwen4
+      ports:
+        - port: 8000
     # 常設の小型モデル (quarkusdroneshop-ansible/openshift/llama-gemma4-e2b.yaml, llama.cpp :8080)
     - to:
         - namespaceSelector:
