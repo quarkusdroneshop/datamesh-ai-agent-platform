@@ -1,5 +1,6 @@
 import importlib
 import json
+import os
 import re
 
 import structlog
@@ -540,6 +541,43 @@ def _partial_result_notice(new_messages: list, context_length_error: bool = True
     return "\n".join(lines)
 
 
+def _compact_budget_chars() -> int:
+    """コーディング担当の会話の文字数の上限。既定 60000 文字 (日本語・コードで、約 2 万〜3 万トークン)。0 で無効。"""
+    try:
+        return int(os.getenv("CODING_CONTEXT_BUDGET_CHARS", "60000"))
+    except ValueError:
+        return 60000
+
+
+_COMPACT_KEEP_RECENT = 8   # 直近のツール結果は、そのまま残す件数
+
+
+def _message_chars(m) -> int:
+    c = getattr(m, "content", "")
+    return len(c) if isinstance(c, str) else len(json.dumps(c, ensure_ascii=False, default=str))
+
+
+def _compact_messages(messages: list, budget_chars: int) -> list:
+    """会話の文字数が budget_chars を超えるとき、古いツール結果を、短い印に置き換えた写しを返す
+    (元のリストは変えない)。直近 _COMPACT_KEEP_RECENT 件は残す。AIMessage の tool_calls と ToolMessage の
+    対応 (tool_call_id) は保つ。コーディング担当が、調査で読んだ内容を積み上げて、文脈長を超えるのを防ぐ。"""
+    if budget_chars <= 0 or sum(_message_chars(m) for m in messages) <= budget_chars:
+        return messages
+    tool_idx = [i for i, m in enumerate(messages) if isinstance(m, ToolMessage)]
+    old = set(tool_idx[:-_COMPACT_KEEP_RECENT] if len(tool_idx) > _COMPACT_KEEP_RECENT else [])
+    out = list(messages)
+    total = sum(_message_chars(m) for m in out)
+    for i in sorted(old):
+        if total <= budget_chars:
+            break
+        m = out[i]
+        before = _message_chars(m)
+        stub = f"(省略: {m.name or 'tool'} の古い結果 {before} 文字。必要なら、もう一度呼んでください)"
+        out[i] = ToolMessage(content=stub, tool_call_id=m.tool_call_id, name=m.name)
+        total -= before - len(stub)
+    return out
+
+
 def _invoke_tool_safely(tool_fn, name: str, args: dict) -> dict:
     """ツールを呼ぶ。LLM が必須の引数を欠く・型を誤る (pydantic の検証エラー) などで例外になっても、ターン全体を
     落とさず、理由を結果として返して、LLM に呼び直させる (CLAUDE.md: 例外を LLM に渡さない)。"""
@@ -579,7 +617,9 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
     last_registration_error = ""
     for _ in range(_MAX_TOOL_ITERATIONS):
         try:
-            ai_message = llm_with_tools.invoke(messages)
+            ai_message = llm_with_tools.invoke(
+                _compact_messages(messages, _compact_budget_chars()) if agent_name == "coding" else messages
+            )
         except ExternalLLMBlocked as e:
             # 外部 LLM に送る内容に秘密情報があった (ADR-0007)。再試行も縮小もせず、理由を返して止める
             log.warning("external_llm_blocked", node=agent_name)
