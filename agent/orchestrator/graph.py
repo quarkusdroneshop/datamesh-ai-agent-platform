@@ -145,6 +145,16 @@ _TOOL_STATUS_LABELS = {
 # 打ち切られるケースを確認した(reason=max_iterations_exhausted)。
 _MAX_TOOL_ITERATIONS = 24
 
+
+def _max_iterations(agent_name: str) -> int:
+    """1 ターンで LLM を呼ぶ回数の上限。コーディング担当は、調査・実装・テストで多く使うので、既定 48 (CODING_MAX_TOOL_ITERATIONS)。"""
+    if agent_name == "coding":
+        try:
+            return max(_MAX_TOOL_ITERATIONS, int(os.getenv("CODING_MAX_TOOL_ITERATIONS", "48")))
+        except ValueError:
+            return 48
+    return _MAX_TOOL_ITERATIONS
+
 TRUNCATION_NOTICE = (
     "\n\n⚠️ 応答が長いため、規定回数の自動継続後もまだ途中です。"
     "チャット設定の応答の長さを「中」以上に変更して、もう一度お試しください。"
@@ -615,7 +625,7 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
     topics_awaiting_metadata_registration: set[tuple[str, str]] = set()
     metadata_reminder_sent = False
     last_registration_error = ""
-    for _ in range(_MAX_TOOL_ITERATIONS):
+    for _ in range(_max_iterations(agent_name)):
         try:
             ai_message = llm_with_tools.invoke(
                 _compact_messages(messages, _compact_budget_chars()) if agent_name == "coding" else messages
@@ -806,7 +816,13 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
                 content=_registration_gap_notice(topics_awaiting_metadata_registration)
             ))
         elif not new_messages or not isinstance(new_messages[-1], AIMessage):
-            new_messages.append(AIMessage(content=_partial_result_notice(new_messages)))
+            notice = _partial_result_notice(new_messages)
+            if agent_name == "coding":
+                # 上限は、LLM を呼ぶ回数。文脈長ではない。誤解を招く文言にしない
+                notice = ("⚠️ ツールを呼ぶ回数の上限に達したため、このターンは、ここまでです。"
+                          "続きは、同じ手順の続きから行います (調べ直さず、書く・テスト・PR へ進んでください)。\n"
+                          + notice.split("\n", 1)[-1])
+            new_messages.append(AIMessage(content=notice))
     return new_messages
 
 
