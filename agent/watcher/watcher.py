@@ -77,12 +77,46 @@ def snapshot_site(site: str) -> dict | None:
 _CFG_KEYS = ("topic.prefix", "slot.name", "publication.name", "schema.include.list", "table.include.list", "plugin.name")
 
 
+def _qty(v: str, kind: str) -> float | None:
+    """Kubernetes の数量表記 (6405699n / 120m / 917716Ki / 2Gi) を、cpu はミリコア、memory は MiB に直す。"""
+    try:
+        if kind == "cpu":
+            for suf, mul in (("n", 1e-6), ("u", 1e-3), ("m", 1.0)):
+                if v.endswith(suf):
+                    return round(float(v[:-1]) * mul, 1)
+            return round(float(v) * 1000, 1)
+        for suf, mul in (("Ki", 1 / 1024), ("Mi", 1.0), ("Gi", 1024.0)):
+            if v.endswith(suf):
+                return round(float(v[:-2]) * mul, 1)
+        return round(float(v) / 1048576, 1)
+    except ValueError:
+        return None
+
+
+def _pod_usage(site: str) -> dict[str, dict]:
+    """metrics.k8s.io から Connect Pod の CPU(ミリコア)・メモリ(MiB)。読めなければ空 (他の情報は送る)。"""
+    ok, res = _site_api_get(site, f"/apis/metrics.k8s.io/v1beta1/namespaces/{NAMESPACE}/pods?labelSelector=strimzi.io/kind%3DKafkaConnect")
+    if not ok:
+        log(f"{site}: Pod メトリクス取得失敗 (無視): {str(res)[:120]}")
+        return {}
+    out = {}
+    for i in res.get("items", []):
+        cpu = mem = 0.0
+        for c in i.get("containers", []):
+            u = c.get("usage", {})
+            cpu += _qty(u.get("cpu", "0"), "cpu") or 0
+            mem += _qty(u.get("memory", "0"), "mem") or 0
+        out[i["metadata"]["name"]] = {"cpu_m": round(cpu, 1), "mem_mib": round(mem, 1)}
+    return out
+
+
 def _connect_pods(site: str) -> dict[str, dict]:
     """KafkaConnect の Pod (名前 → ノード・再起動回数・起動時刻)。読めなくても他の情報は送る。"""
     ok, res = _site_api_get(site, f"/api/v1/namespaces/{NAMESPACE}/pods?labelSelector=strimzi.io/kind%3DKafkaConnect")
     if not ok:
         log(f"{site}: Connect Pod 取得失敗 (無視): {str(res)[:120]}")
         return {}
+    usage = _pod_usage(site)
     out = {}
     for i in res.get("items", []):
         cs = (i.get("status", {}).get("containerStatuses") or [])
@@ -94,6 +128,7 @@ def _connect_pods(site: str) -> dict[str, dict]:
             "restarts": sum(c.get("restartCount", 0) for c in cs),
             "started": i.get("status", {}).get("startTime", ""),
             "cluster": (i["metadata"].get("labels") or {}).get("strimzi.io/cluster", ""),
+            **usage.get(i["metadata"]["name"], {}),
         }
     return out
 
