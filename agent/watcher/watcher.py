@@ -108,9 +108,18 @@ def _pg_json(out: str):
     a, b = out.find("["), out.rfind("]")
     if a < 0 or b < a:
         return None
+    txt = out[a:b + 1]
     try:
-        return _j.loads(out[a:b + 1])
+        return _j.loads(txt)
     except ValueError:
+        pass
+    # kubernetes ライブラリは、JSON に見える出力を Python の値にして文字列に戻す (シングルクォートの表記になる)。
+    # 式としては評価せず、リテラルだけを読む。
+    try:
+        import ast
+        v = ast.literal_eval(txt)
+        return v if isinstance(v, list) else None
+    except (ValueError, SyntaxError):
         return None
 
 
