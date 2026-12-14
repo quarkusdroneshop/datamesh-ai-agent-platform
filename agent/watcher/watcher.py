@@ -74,6 +74,9 @@ def snapshot_site(site: str) -> dict | None:
     pg = _postgres(site)
     if pg is not None:
         snap["postgres"] = pg
+    lk = _lakekeeper(site)
+    if lk is not None:
+        snap["lakekeeper"] = lk
     return snap
 
 
@@ -220,6 +223,54 @@ def _postgres(site: str) -> list[dict] | None:
             "pods": plist, "pvcs": pv, "backup_last": last,
         })
     return out
+
+
+_LK_COMPONENTS = (("Lakekeeper", "lakekeeper", "app.kubernetes.io/name%3Dlakekeeper"),
+                  ("Lakekeeper の保存先 PostgreSQL", "lakekeeper-pg", "app.kubernetes.io/name%3Dlakekeeper-pg"))
+
+
+def _lakekeeper(site: str) -> list[dict] | None:
+    """Lakekeeper 本体と、その保存先 PostgreSQL の Pod・CPU/メモリ (使用量と上限)・PVC 容量。閲覧専用の権限だけで読む。
+    1 つも見つからなければ None (Lakekeeper の無いサイトは送らない)。"""
+    out = []
+    okv, pvcs = _site_api_get(site, f"/api/v1/namespaces/{NAMESPACE}/persistentvolumeclaims")
+    pvc_all = pvcs.get("items", []) if okv else []
+    for title, kind, sel in _LK_COMPONENTS:
+        okp, pods = _site_api_get(site, f"/api/v1/namespaces/{NAMESPACE}/pods?labelSelector={sel}")
+        if not okp:
+            log(f"{site}: {title} の Pod 取得失敗 (無視): {str(pods)[:120]}")
+            continue
+        usage = _pod_usage(site, sel)
+        plist = []
+        for i in pods.get("items", []):
+            cs = i.get("status", {}).get("containerStatuses") or []
+            lim_cpu = lim_mem = 0.0
+            req_cpu = req_mem = 0.0
+            for c in i.get("spec", {}).get("containers", []):
+                r = c.get("resources", {}) or {}
+                lim_cpu += _qty((r.get("limits") or {}).get("cpu", "0"), "cpu") or 0
+                lim_mem += _qty((r.get("limits") or {}).get("memory", "0"), "mem") or 0
+                req_cpu += _qty((r.get("requests") or {}).get("cpu", "0"), "cpu") or 0
+                req_mem += _qty((r.get("requests") or {}).get("memory", "0"), "mem") or 0
+            plist.append({
+                "name": i["metadata"]["name"],
+                "phase": i.get("status", {}).get("phase", ""),
+                "ready": f"{sum(1 for x in cs if x.get('ready'))}/{len(cs)}",
+                "restarts": sum(x.get("restartCount", 0) for x in cs),
+                "node": i.get("spec", {}).get("nodeName", ""),
+                "started": i.get("status", {}).get("startTime", ""),
+                "cpu_limit_m": round(lim_cpu, 1) or None, "mem_limit_mib": round(lim_mem, 1) or None,
+                "cpu_request_m": round(req_cpu, 1) or None, "mem_request_mib": round(req_mem, 1) or None,
+                **usage.get(i["metadata"]["name"], {}),
+            })
+        if not plist:
+            continue
+        pv = [{"name": v["metadata"]["name"], "phase": v.get("status", {}).get("phase", ""),
+               "capacity": (v.get("status", {}).get("capacity") or {}).get("storage", ""),
+               "storage_class": v.get("spec", {}).get("storageClassName", "")}
+              for v in pvc_all if kind == "lakekeeper-pg" and "lakekeeper" in v["metadata"]["name"]]
+        out.append({"name": title, "kind": kind, "pods": plist, "pvcs": pv})
+    return out or None
 
 
 _CFG_KEYS = ("topic.prefix", "slot.name", "publication.name", "schema.include.list", "table.include.list", "plugin.name")
