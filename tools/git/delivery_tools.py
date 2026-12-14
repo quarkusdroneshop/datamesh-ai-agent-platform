@@ -268,7 +268,15 @@ def github_create_pull_request(owner: str, repo: str, head: str, title: str, bod
                 msg = str(r.json().get("message", ""))
             except Exception:  # noqa: BLE001
                 pass
-            return {"success": False, "error": f"PR の作成に失敗しました (HTTP {r.status_code}): {scrub(msg, token)}"}
+            hint = ""
+            if r.status_code == 404:
+                try:
+                    cloned = sorted(d.name for d in _workspace_root().iterdir() if d.is_dir())
+                except OSError:
+                    cloned = []
+                hint = (f" リポジトリ {owner}/{repo} は存在しません。PR を作れるのは、clone したリポジトリだけです"
+                        f" (clone 済み: {', '.join(cloned) or 'なし'})。別のリポジトリへ PR を作ろうとしないでください。")
+            return {"success": False, "error": f"PR の作成に失敗しました (HTTP {r.status_code}): {scrub(msg, token)}{hint}"}
         data = r.json()
         log.warning("github_create_pull_request.executed", owner=owner, repo=repo, head=head, number=data.get("number"))
         return {"success": True, "url": data.get("html_url"), "number": data.get("number")}
@@ -323,7 +331,9 @@ def github_merge_initial_pull_request(owner: str, repo: str, number: int) -> dic
                         "人が承認してマージしてください。マージを再試行しないで、PR の URL を伝えて終わってください。")
             return {"success": False, "error": f"マージに失敗しました (HTTP {r.status_code}): {scrub(msg, token)}{hint}"}
         log.warning("github_merge_initial_pull_request.executed", owner=owner, repo=repo, number=number)
-        return {"success": True, "merged": True, "sha": r.json().get("sha"), "number": number}
+        return {"success": True, "merged": True, "sha": r.json().get("sha"), "number": number,
+                "message": "最初の PR をマージしました。これで実装は完了です。ほかのリポジトリや追加の PR は作らず、"
+                           "PR の URL と実装した内容を伝えて、終わってください。"}
     except Exception as e:  # noqa: BLE001
         log.error("github_merge_initial_pull_request.failed", error=scrub(str(e), _token()))
         return {"success": False, "error": scrub(str(e), _token())}
