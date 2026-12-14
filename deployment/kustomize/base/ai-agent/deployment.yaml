@@ -80,6 +80,9 @@ spec:
                 secretKeyRef: {name: coding-anthropic-key, key: key, optional: true}
             # contents:write と pull_requests:write だけの fine-grained トークン (administration は付けない)。
             #   oc create secret generic coding-github-token --from-literal=token=...
+            # コミットの作成者。GitHub のアカウントに結びつくメール (users.noreply.github.com) は使わない。
+            - {name: CODING_GIT_AUTHOR_NAME, value: "Datamesh Coding Agent"}
+            - {name: CODING_GIT_AUTHOR_EMAIL, value: "coding-agent@quarkusdroneshop.invalid"}
             - name: CODING_GITHUB_TOKEN
               valueFrom:
                 secretKeyRef: {name: coding-github-token, key: token, optional: true}

@@ -176,8 +176,10 @@ def git_clone_repo(owner: str, repo: str) -> dict[str, Any]:
         if not ok:
             return {"success": False, "error": f"clone に失敗しました: {out}"}
         # コミットの作者 (未設定だとコミットが失敗する)。トークンは .git/config に残さない
+        # NOTE: <名前>@users.noreply.github.com は、その名前の GitHub アカウントに結びつく (実在する別人の
+        # coding-agent のものとして、コミットが表示された)。結びつかないよう、予約済みの .invalid ドメインを使う。
         name = os.getenv("CODING_GIT_AUTHOR_NAME", "Datamesh Coding Agent")
-        email = os.getenv("CODING_GIT_AUTHOR_EMAIL", "coding-agent@users.noreply.github.com")
+        email = os.getenv("CODING_GIT_AUTHOR_EMAIL", "coding-agent@quarkusdroneshop.invalid")
         _git(["config", "user.name", name], str(dest), token)
         _git(["config", "user.email", email], str(dest), token)
         log.warning("git_clone_repo.executed", owner=owner, repo=repo, dest=str(dest))
