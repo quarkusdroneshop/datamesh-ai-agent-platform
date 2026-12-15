@@ -112,7 +112,7 @@ def test_clone_rejects_unlisted_owner_and_existing_dir(monkeypatch, tmp_path):
     r = D.git_clone_repo.invoke({"owner": "quarkusdroneshop", "repo": "app"})
     # 既にある clone は、失敗にしない (承認のやり直しで、手順を最初から繰り返させないため)
     assert r["success"] is True and r["already_cloned"] is True and "続きの手順" in r["message"]
-    assert calls == []
+    assert not any(c["cmd"][:2] == ["git", "clone"] for c in calls)      # clone はやり直さない (履歴の確認の fetch だけ)
 
 
 def test_unlisted_owner_error_names_allowed_owner_and_cloned_repos(monkeypatch, tmp_path):

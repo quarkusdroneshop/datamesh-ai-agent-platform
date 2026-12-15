@@ -157,6 +157,19 @@ def _workspace_root() -> Path:
 
 # ─── Tools (すべて承認が必要) ────────────────────────────────────────────────
 
+def _is_stale_clone(dest: Path, token: str) -> bool:
+    """既にあるクローンが、今の GitHub のリポジトリと別の履歴か (根のコミットが 1 つも共通しないか)。
+    確かめられないとき (ネットワーク失敗など) は、False (今のクローンを使う)。"""
+    ok, _ = _git(["fetch", "--quiet", "origin", "HEAD"], str(dest), token)
+    if not ok:
+        return False
+    ok_r, remote_roots = _git(["rev-list", "--max-parents=0", "FETCH_HEAD"], str(dest), token)
+    ok_l, local_roots = _git(["rev-list", "--max-parents=0", "HEAD"], str(dest), token)
+    if not (ok_r and ok_l) or not remote_roots.split() or not local_roots.split():
+        return False
+    return not (set(remote_roots.split()) & set(local_roots.split()))
+
+
 @tool
 def git_clone_repo(owner: str, repo: str) -> dict[str, Any]:
     """許可された組織のリポジトリを、作業ディレクトリ (/workspace/<repo>) に clone する。
@@ -179,8 +192,14 @@ def git_clone_repo(owner: str, repo: str) -> dict[str, Any]:
         if not ok:
             return {"success": False, "error": path}
         if dest.exists():
-            return {"success": True, "already_cloned": True, "path": str(dest),
-                    "message": f"{dest} は clone 済みです。clone や仕様の読み込みをやり直さず、そのディレクトリで続きの手順に進んでください"}
+            if _is_stale_clone(dest, token):
+                # リポジトリを消して作り直したあと、前の実行のクローンが残っていると、履歴がつながらず PR が作れない
+                import shutil
+                log.warning("git_clone_repo.stale_removed", owner=owner, repo=repo, dest=str(dest))
+                shutil.rmtree(dest, ignore_errors=True)
+            else:
+                return {"success": True, "already_cloned": True, "path": str(dest),
+                        "message": f"{dest} は clone 済みです。clone や仕様の読み込みをやり直さず、そのディレクトリで続きの手順に進んでください"}
         dest.parent.mkdir(parents=True, exist_ok=True)
         ok, out = _git(["clone", f"https://{_GITHUB_HOST}/{owner}/{repo}.git", str(dest)], None, token)
         if not ok:
@@ -305,10 +324,19 @@ def github_create_pull_request(owner: str, repo: str, head: str, title: str, bod
         if r.status_code != 201:
             msg = ""
             try:
-                msg = str(r.json().get("message", ""))
+                body = r.json()
+                msg = str(body.get("message", ""))
+                # 422 (Validation Failed) の本当の理由は errors[] にある (例: 「共通の祖先がない」「差分がない」)
+                details = [str(e.get("message") or e.get("code") or "") for e in (body.get("errors") or []) if isinstance(e, dict)]
+                details = [d for d in details if d]
+                if details:
+                    msg += " / " + " / ".join(details)
             except Exception:  # noqa: BLE001
                 pass
             hint = ""
+            if r.status_code == 422:
+                hint = (" 同じ引数で何度も呼ばないでください。理由が「差分がない」「共通の祖先がない」なら、clone し直したか、"
+                        "作業ブランチが今のリポジトリの履歴とつながっているかを、git_log などで確かめてください。")
             if r.status_code == 404:
                 try:
                     cloned = sorted(d.name for d in _workspace_root().iterdir() if d.is_dir())
