@@ -152,6 +152,11 @@ def list_namespaces(site: str = "") -> dict[str, Any]:
     site = site or "self"
 
     ok, data = _site_api_get(site, "/api/v1/namespaces")
+    if not ok and "403" in str(data) and site != "self":
+        # 各サイトの閲覧用トークンは、アプリの Namespace だけの view 権限で、クラスター全体の Namespace 一覧は読めない (仕様)
+        known = [n for n in os.getenv("SITE_NAMESPACES", "quarkusdroneshop-demo,quarkusdroneshop-cicd").split(",") if n]
+        return {"site": site, "namespaces": [{"name": n, "status": "readable"} for n in known], "success": True,
+                "note": "このトークンはクラスター全体の Namespace 一覧を読めません。上の Namespace を、get_pods(namespace=...) で調べてください。"}
     if not ok:
         log.error("list_namespaces.failed", site=site, error=data)
         return {"error": f"Namespace一覧取得エラー ({_SITE_DISPLAY_NAMES.get(site, site)}): {data}", "success": False}
@@ -207,9 +212,26 @@ def get_pods(namespace: str = "", label_selector: str = "", site: str = "") -> d
         log.error("get_pods.failed", site=site, namespace=namespace, error=data)
         return {"error": f"Pod一覧取得エラー ({_SITE_DISPLAY_NAMES.get(site, site)}): {data}", "success": False}
 
+    def _reason(item: dict) -> str:
+        """コンテナの待機・異常終了の理由 (CrashLoopBackOff / ImagePullBackOff / OOMKilled / Error など)。正常なら空。"""
+        out = []
+        for c in item.get("status", {}).get("initContainerStatuses", []) + item.get("status", {}).get("containerStatuses", []):
+            st = c.get("state", {})
+            w = (st.get("waiting") or {}).get("reason")
+            t = (st.get("terminated") or {})
+            last = (c.get("lastState", {}).get("terminated") or {}).get("reason")
+            if w and w not in ("PodInitializing", "ContainerCreating"):
+                out.append(w + (f" (直前: {last})" if last else ""))
+            elif t.get("reason") not in (None, "Completed"):
+                out.append(t["reason"])
+        return ", ".join(dict.fromkeys(out))
+
     pods = [
         {
             "name": item["metadata"]["name"],
+            "app": (item["metadata"].get("labels") or {}).get("app")
+                   or (item["metadata"].get("labels") or {}).get("app.kubernetes.io/name", ""),
+            "problem": _reason(item),
             "phase": item.get("status", {}).get("phase", "unknown"),
             "ready": all(
                 c.get("ready", False)
