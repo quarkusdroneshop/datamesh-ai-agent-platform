@@ -12,7 +12,16 @@ _invoke_subagent は、create_kafka_topic 成功後にツール呼び出し無�
 """
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+import pytest
+
 from agent.orchestrator import graph as graph_module
+
+
+@pytest.fixture(autouse=True)
+def _register_after_create(monkeypatch):
+    # 既定は「トピックを作るだけ」(OpenMetadata には登録しない)。以下の既存テストは、
+    # 作成→登録まで一続きの動き (TOPIC_CREATE_REGISTER_METADATA=true) の回帰テスト
+    monkeypatch.setenv("TOPIC_CREATE_REGISTER_METADATA", "true")
 
 
 class _FakeTool:
@@ -419,3 +428,29 @@ def test_gap_notice_when_loop_exhausts_before_registration_call(monkeypatch):
     assert isinstance(result[-1], AIMessage)
     assert "OpenMetadata" in result[-1].content
     assert "order-test3" in result[-1].content
+
+
+def test_create_only_by_default_does_not_register_in_openmetadata(monkeypatch):
+    # 既定: Kafka トピックを作るだけ。register_topic_metadata は呼ばず、登録していない旨を報告する
+    monkeypatch.delenv("TOPIC_CREATE_REGISTER_METADATA", raising=False)
+    tools = _make_tools()
+    monkeypatch.setitem(graph_module._SUBAGENT_CONFIGS, "schema", (tools, "system prompt"))
+    create_call = AIMessage(
+        content="",
+        tool_calls=[{
+            "name": "create_kafka_topic",
+            "args": {"topic_name": "order-test3", "service_name": "external-shop-cluster-kafka-asite:9094"},
+            "id": "1", "type": "tool_call",
+        }],
+    )
+    fake_llm = _FakeLLM([create_call])
+    monkeypatch.setattr(graph_module, "get_llm", lambda enable_thinking=False, max_tokens=1024: fake_llm)
+    result = graph_module._invoke_subagent(
+        "schema", False, 1024,
+        [HumanMessage(content="Aサイトに order-test3 トピックを追加して"),
+         AIMessage(content="`order-test3` を新規作成します。承認をお願いします。"),
+         HumanMessage(content="承認します。")],
+    )
+    assert [m.name for m in result if isinstance(m, ToolMessage)] == ["create_kafka_topic"]
+    assert isinstance(result[-1], AIMessage)
+    assert "order-test3" in result[-1].content and "OpenMetadata には登録していません" in result[-1].content

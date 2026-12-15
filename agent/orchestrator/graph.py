@@ -412,6 +412,38 @@ def _topic_creation_success_report(new_messages: list, topic_name: str, service_
     return "\n".join(lines)
 
 
+def _register_metadata_after_create() -> bool:
+    """トピック作成の後に、OpenMetadata へも登録するか。既定は登録しない
+    (「Kafka トピック作成依頼では、Kafka トピックを作るだけにして、OpenMetadata には追加しない」)。
+    OpenMetadata への登録は、承認フロー (Console) か、ユーザーの明示の依頼で行う。
+    従来の動き (作成→登録まで一続き) に戻すときだけ、TOPIC_CREATE_REGISTER_METADATA=true。"""
+    return os.getenv("TOPIC_CREATE_REGISTER_METADATA", "false").strip().lower() in ("1", "true", "yes")
+
+
+def _topic_created_only_report(new_messages: list, topic_name: str, service_name: str) -> str:
+    """create_kafka_topic だけが成功した場合の報告を、ツールの戻り値から確定的に組み立てる
+    (要約の追加 LLM 呼び出しは使わない)。OpenMetadata には登録していない旨を明記する。"""
+    create_result: dict = {}
+    for m in new_messages:
+        if isinstance(m, ToolMessage) and getattr(m, "name", "") == "create_kafka_topic" and isinstance(m.content, str):
+            try:
+                data = json.loads(m.content)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("topic_name") == topic_name:
+                create_result = data
+    lines = [f"Kafka トピック `{topic_name}` を作成しました。", "",
+             f"- 対象: `{service_name or create_result.get('service_name', '')}`"]
+    if create_result.get("partitions") is not None:
+        lines.append(f"- パーティション数: {create_result.get('partitions')}")
+    if create_result.get("replication_factor") is not None:
+        lines.append(f"- レプリケーション係数: {create_result.get('replication_factor')}")
+    lines.append(f"- `create_kafka_topic` の成否: {'成功' if create_result.get('success', True) else '失敗'}")
+    lines += ["", "OpenMetadata には登録していません (トピックの作成だけを行いました)。"
+                  "登録が必要なときは、「このトピックを OpenMetadata に登録して」と依頼してください。"]
+    return "\n".join(lines)
+
+
 def _registration_gap_notice(pending: set) -> str:
     topics = "、".join(f"`{name}`({service})" for name, service in pending)
     return (
@@ -770,6 +802,7 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
 
         broker_creation_failed = False
         just_registered: list[tuple[str, str]] = []
+        just_created: list[tuple[str, str]] = []
         for tc in tool_calls:
             if tc["name"] == "register_topic_metadata" and broker_creation_failed:
                 # 直前の create_kafka_topic が失敗した場合、実体のないトピックを
@@ -795,9 +828,11 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
                         result = _invoke_tool_safely(tool_fn, tc["name"], tool_args)
                     if tc["name"] == "create_kafka_topic":
                         if result.get("success"):
-                            topics_awaiting_metadata_registration.add(
-                                (result.get("topic_name", ""), result.get("service_name", ""))
-                            )
+                            _key = (result.get("topic_name", ""), result.get("service_name", ""))
+                            if _register_metadata_after_create():
+                                topics_awaiting_metadata_registration.add(_key)
+                            else:
+                                just_created.append(_key)
                         else:
                             broker_creation_failed = True
                     if tc["name"] == "register_topic_metadata":
@@ -823,6 +858,14 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
             )
             messages.append(tool_message)
             new_messages.append(tool_message)
+
+        if just_created and not just_registered:
+            # トピック作成だけを行う (OpenMetadata へは登録しない)。追加の LLM 呼び出しを挟まず、確定的に報告して終える
+            topic_name, service_name = just_created[-1]
+            new_messages.append(AIMessage(
+                content=_topic_created_only_report(new_messages, topic_name, service_name)
+            ))
+            return new_messages
 
         if just_registered:
             # NOTE: create_kafka_topic + register_topic_metadata が成功した

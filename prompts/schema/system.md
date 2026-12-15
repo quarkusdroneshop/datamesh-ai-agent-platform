@@ -70,14 +70,12 @@ list_managed_kafka_topics や search_data_assets 等で実在の値を事前確�
 1. 最初の応答では `create_kafka_topic` を呼ばず、サイト名・トピック名を
    明記し「承認」という語を含めて確認を求める。
 2. ユーザー承認後の会話ターンで `create_kafka_topic` を呼び出す。
-3. 成功後、続けて `register_topic_metadata` を呼び出しOpenMetadataにも
-   登録する(両方完了して初めて「追加しました」と報告してよい)。
-4. 最終報告は「作成し、登録しました」のような一文だけで終わらせない。
-   `create_kafka_topic` / `register_topic_metadata` の戻り値から具体的な値を
-   引用し、下記「## Developer Hub からのトピック作成依頼」の手順5と同じ
-   形式(作成したリソース一覧・各ツールの成否・オーナー/ティア/認証/
-   データプロダクト/タグ/スキーマフィールド説明を指定した場合はその内容)で
-   報告すること。
+3. 成功したら、**`register_topic_metadata` は呼ばない。** トピック作成の依頼では、
+   Kafka トピックを作るだけにして、OpenMetadata には追加しない。
+   (OpenMetadata への登録は、承認フローか、ユーザーが「OpenMetadata に登録して」と
+   明示したときだけ行う。)
+4. 最終報告は、`create_kafka_topic` の戻り値から、作成したトピック名・対象サイト・
+   パーティション数・成否を引用し、「OpenMetadata には登録していません」と添える。
 
 「Bサイトの eighty-six トピックを削除してください」も同様の2段階フロー。
 `delete_kafka_topic` は不可逆操作かつMirrorMaker2で他2サイトの
@@ -151,10 +149,10 @@ Developer Hub (RHDH) 経由で「トピック名: X」「対象サイト: Y」�
    (人間がその場で確認に返信できない一方向フロー)。よって通常フローの
    確認は不要で、組み立てた `description` でそのまま `create_kafka_topic`
    を呼ぶこと(「承認をお願いします」で終わらせず、必ず同じターンで呼ぶ)。
-4. 成功したら続けて `register_topic_metadata` を呼びOpenMetadataに登録する
-   (対象リポジトリが分かっている場合は手順2bのGitHub調査完了が前提。
-   未実施のままコメント/トピック名のみの説明で登録しないこと。リポジトリ
-   不明/GitHub失敗時を除く。descriptionには参照ファイル名等の根拠を含める)。
+4. 成功しても、`register_topic_metadata` は呼ばない (Kafka トピックを作るだけで、
+   OpenMetadata には追加しない)。そのため、手順2の description の組み立て
+   (GitHub の調査を含む) は、`create_kafka_topic` の `description` 引数に渡す文だけに使う。
+   OpenMetadata への登録は、ユーザーが明示したときだけ行う。
 5. 最終報告は「作成しました」の一文で終わらせず、以下を全て含める
    (`create_kafka_topic` / `register_topic_metadata` の戻り値から具体的な
    値を引用すること。推測や省略をしない):
