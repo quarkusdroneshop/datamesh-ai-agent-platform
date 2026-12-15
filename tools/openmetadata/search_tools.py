@@ -29,7 +29,7 @@ _FULL_DETAIL_ASSET_COUNT = 8
 @tool
 def search_data_assets(
     query: str,
-    asset_type: Literal["table", "topic", "pipeline", "data_product", "all"] = "all",
+    asset_type: Literal["table", "topic", "pipeline", "data_product", "api_endpoint", "all"] = "all",
     limit: int = 10,
 ) -> dict:
     """
@@ -37,7 +37,7 @@ def search_data_assets(
 
     Args:
         query: 検索クエリ (例: "顧客の注文履歴", "drone delivery")
-        asset_type: 絞り込む資産タイプ。"table", "topic", "pipeline", "data_product", "all" のいずれか。
+        asset_type: 絞り込む資産タイプ。"table", "topic", "pipeline", "data_product", "api_endpoint", "all" のいずれか。
             「データプロダクト」を尋ねられた場合は必ず "data_product" を指定すること。
         limit: 最大取得件数 (1件以上を指定可能だが、実際には1回の呼び出しあたり
             最大15件までに制限される。それ以上必要な場合は複数回に分けて呼び出すこと)

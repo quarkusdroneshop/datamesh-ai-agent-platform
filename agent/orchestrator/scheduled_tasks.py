@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import threading
 import time
@@ -50,6 +51,8 @@ class ScheduledTaskBridge:
         # 新規トピック検知用。None は起動直後で未初期化(この回では通知せず
         # 既存トピックをベースラインとして記録するだけにする)。
         self._known_topic_fqns: set[str] | None = None
+        # テーブル / API エンドポイントの前回の一覧 (種類 -> FQN の集合)。設定ストアにも保存する
+        self._known_assets: dict[str, set[str]] = {}
         # サイトごとの実ブローカー接続の連続失敗回数とバックオフ用の最終チェック時刻
         self._broker_failure_counts: dict[str, int] = {}
         self._broker_last_checked: dict[str, float] = {}
@@ -139,6 +142,8 @@ class ScheduledTaskBridge:
             if self._enabled:
                 self._check_all_tables()
                 self._check_new_topics()
+                self._check_asset_changes("table", "テーブル")
+                self._check_asset_changes("api_endpoint", "API エンドポイント")
                 self._check_broker_topics()
             self._stop_event.wait(self._interval_seconds)
 
@@ -423,6 +428,69 @@ class ScheduledTaskBridge:
         self._known_topic_fqns = current_fqns
         for fqn in sorted(new_fqns):
             self._emit(self._make_topic_record(fqn, "changed", f"新しいトピックを検知: {fqn}"))
+
+    # 追加・削除を検知する、OpenMetadata の資産の種類 (検索インデックスの種類 -> 前回の一覧の保存キー)
+    _ASSET_LIMIT = 1000
+    _ASSET_MAX_DETAIL = 20      # 一度に出す個別の記録の上限 (超えたら、1 件にまとめる)
+
+    def _load_known_assets(self, asset_type: str) -> set[str] | None:
+        if asset_type in self._known_assets:
+            return self._known_assets[asset_type]
+        store = get_settings_store()
+        raw = store.get(f"scheduled_known_{asset_type}") if store else None
+        if raw:
+            try:
+                self._known_assets[asset_type] = set(json.loads(raw))
+                return self._known_assets[asset_type]
+            except (TypeError, ValueError):
+                pass
+        return None
+
+    def _save_known_assets(self, asset_type: str, fqns: set[str]) -> None:
+        self._known_assets[asset_type] = fqns
+        store = get_settings_store()
+        if store:
+            try:
+                store.set(f"scheduled_known_{asset_type}", json.dumps(sorted(fqns), ensure_ascii=False))
+            except Exception as e:      # 保存に失敗しても、検知は続ける (再起動後に、初回の扱いになるだけ)
+                log.error("scheduled_task_known_assets_save_failed", asset_type=asset_type, error=str(e))
+
+    def _check_asset_changes(self, asset_type: str, label: str) -> None:
+        """OpenMetadata の資産 (テーブル / API エンドポイント) の一覧を取り、前回との差
+        (追加・削除) を履歴に出す。前回の一覧は設定ストア (PostgreSQL) に保存し、再起動しても
+        「初回」に戻らないようにする。保存先が無いときは、メモリだけ (再起動で、基準を取り直す)。"""
+        task = f"openmetadata_{asset_type}_registry_check"
+        try:
+            client = get_openmetadata_client()
+            assets = client.search_assets(query="*", asset_type=asset_type, limit=self._ASSET_LIMIT)
+            current = {a.get("fullyQualifiedName", "") for a in assets if a.get("fullyQualifiedName")}
+        except Exception as e:
+            log.error("scheduled_task_asset_check_failed", asset_type=asset_type, error=str(e))
+            self._emit(self._make_topic_record("(全体)", "error", f"{label}の一覧の取得に失敗しました: {e}", task_name=task))
+            return
+
+        known = self._load_known_assets(asset_type)
+        if known is None:
+            self._save_known_assets(asset_type, current)
+            self._emit(self._make_topic_record(
+                "(全体)", "ok", f"{label} {len(current)} 件を確認しました (今後、増減を知らせます)", task_name=task
+            ))
+            return
+
+        added, removed = sorted(current - known), sorted(known - current)
+        if len(current) >= self._ASSET_LIMIT:
+            log.warning("scheduled_task_asset_limit_reached", asset_type=asset_type, limit=self._ASSET_LIMIT)
+        self._save_known_assets(asset_type, current)
+        if len(added) + len(removed) > self._ASSET_MAX_DETAIL:
+            self._emit(self._make_topic_record(
+                "(全体)", "changed",
+                f"{label}が増減しました: 追加 {len(added)} 件、削除 {len(removed)} 件 (例: "
+                + ", ".join((added + removed)[:3]) + ")", task_name=task))
+            return
+        for fqn in added:
+            self._emit(self._make_topic_record(fqn, "changed", f"{label}の追加を検知: {fqn}", task_name=task))
+        for fqn in removed:
+            self._emit(self._make_topic_record(fqn, "changed", f"{label}の削除を検知: {fqn}", task_name=task))
 
     def _make_topic_record(
         self, fqn: str, status: str, message: str,

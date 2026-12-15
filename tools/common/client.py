@@ -92,7 +92,7 @@ class OpenMetadataClientWrapper:
     # 含まれる。これらが limit 件数の枠を消費し、実データ資産(特にテーブル)が
     # 押し出されて表示されなくなる事象があったため、"all" 検索時はクライアント側で
     # 除外する。
-    _DATA_ASSET_ENTITY_TYPES: ClassVar[set[str]] = {"table", "topic", "pipeline", "dataProduct"}
+    _DATA_ASSET_ENTITY_TYPES: ClassVar[set[str]] = {"table", "topic", "pipeline", "dataProduct", "apiEndpoint"}
 
     def search_assets(self, query: str, asset_type: str = "all", limit: int = 10) -> list[dict]:
         # es_search_from_fqn requires an actual entity class (e.g. Table) since it keys
@@ -101,6 +101,7 @@ class OpenMetadataClientWrapper:
         index_map = {
             "table":        "table_search_index",
             "topic":        "topic_search_index",
+            "api_endpoint": "api_endpoint_search_index",
             "pipeline":     "pipeline_search_index",
             "data_product": "data_product_search_index",
             "all":          "all",
