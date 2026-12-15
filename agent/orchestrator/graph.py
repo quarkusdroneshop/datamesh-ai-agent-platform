@@ -1258,6 +1258,25 @@ def _ensure_write_tool_called(agent_name: str, state: AgentState, input_messages
         "お手数ですが、操作と数値 (例: 「GPU を 8 時間確保して」) を 1 つの文で、もう一度送ってください。"))]
 
 
+_FAKE_EXEC_RE = re.compile(r"(gpu_up|gpu_extend|gpu_down|restart_deployment|scale_deployment|apply_manifest)\s*\(")
+
+
+def _drop_fake_execution_claim(state: AgentState, new_messages: list) -> list:
+    """変更ツールを「実行した」と書いているのに、実際には 1 つも呼んでいない返信を、差し替える。
+    (会話の履歴にある昔の返信の形式を、モデルがまねして、作り話を返すことがある。承認を求める文面は、対象外)"""
+    last = new_messages[-1]
+    text = last.content if isinstance(last, AIMessage) else ""
+    if not isinstance(text, str) or "承認" in text or not _FAKE_EXEC_RE.search(text):
+        return new_messages
+    if any(isinstance(m, ToolMessage) and m.name in _WORKFLOW_WRITE_TOOLS for m in new_messages):
+        return new_messages
+    log.error("workflow_fake_execution_claim", thread_id=state.get("thread_id"), reply_preview=text[:200])
+    return list(new_messages[:-1]) + [AIMessage(content=(
+        "この返信は、ツールを実際には呼ばずに「実行した」と書いていたので、取り消しました。何も実行されていません。"
+        "状態は「GPU の状況は?」で確認できます。操作は、「GPU を 8 時間確保して」のように、もう一度送ってください。"
+        "古い返信の形式に引きずられることがあるので、「＋ 新しい会話」から始めると確実です。"))]
+
+
 def _approval_agent_node(agent_name: str, state: AgentState) -> dict:
     """変更系ツールを持ち、承認 (Human-in-the-Loop) を要するサブエージェント (workflow / planning / coding) の共通ノード。
 
@@ -1274,6 +1293,8 @@ def _approval_agent_node(agent_name: str, state: AgentState) -> dict:
     approved_turn = agent_name == "workflow" and _is_approval_reply(input_messages)
     if approved_turn:
         new_messages = _ensure_write_tool_called(agent_name, state, input_messages, new_messages)
+    if agent_name == "workflow":
+        new_messages = _drop_fake_execution_claim(state, new_messages)
     last_content = new_messages[-1].content
     requires_approval = ("承認" in last_content or "confirm" in last_content.lower()) and not approved_turn
     return {

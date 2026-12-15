@@ -11,7 +11,7 @@ try:
 except ImportError as e:
     pytest.skip(f"graph を import できません: {e}", allow_module_level=True)
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 
 def _classify(prev_intent, reply="承認する"):
@@ -44,3 +44,13 @@ def test_is_approval_reply():
     assert G._is_approval_reply([HumanMessage(content="GPU確保"), ai, HumanMessage(content="8時間とする")])
     assert not G._is_approval_reply([HumanMessage(content="x"), AIMessage(content="確保しました。"), HumanMessage(content="承認する")])
     assert not G._is_approval_reply([HumanMessage(content="GPU確保"), ai, HumanMessage(content="関係のない、長い質問" * 20)])
+
+
+def test_fake_execution_claim_is_replaced():
+    fake = [AIMessage(content="実行: gpu_up(hours=8) を実行しました。達成")]
+    out = G._drop_fake_execution_claim({"thread_id": "t"}, fake)
+    assert "取り消しました" in out[-1].content
+    ask = [AIMessage(content="gpu_up(hours=8) を実行します。承認をお願いします")]
+    assert G._drop_fake_execution_claim({"thread_id": "t"}, ask) == ask
+    done = [ToolMessage(content="{}", name="gpu_up", tool_call_id="1"), AIMessage(content="gpu_up(hours=8) を実行しました")]
+    assert G._drop_fake_execution_claim({"thread_id": "t"}, done) == done
