@@ -604,8 +604,17 @@ def _invoke_tool_safely(tool_fn, name: str, args: dict) -> dict:
 # 「xxx_yyy を実行します」とだけ書いて、ツールを呼ばなかった返信 (小さいモデルが出す)。
 # 履歴に 1 つ残ると、モデルが、その形式をまねして、以後ずっとツールを呼ばなくなる。
 _PSEUDO_CALL_RE = re.compile(
+    r"少々お待ち|この手順を実行|"
     r"[a-z]+(?:_[a-z0-9]+)+\s*を実行します|ここに.{0,40}(?:挿入|入ります)|結果に基づき"
     r"|[\"']tool_name[\"']\s*:|[\"']params[\"']\s*:\s*\{")   # ツール呼び出しの JSON を、文章として書いただけの返信
+
+
+# 「〜を調査します。少々お待ちください」と、手順を書いただけで、ツールを呼ばずに終わる返信
+_PLAN_ONLY_RE = re.compile(r"少々お待ち|お待ちください|(?:調査|確認|取得|実行|開始)します[。.]?\s*$|この手順を実行|次のステップで|手順で(?:調査|確認|進め)")
+
+
+def _is_plan_only(text) -> bool:
+    return isinstance(text, str) and len(text) < 1500 and bool(_PLAN_ONLY_RE.search(text.strip()))
 
 
 def _strip_pseudo_tool_replies(messages: list) -> list:
@@ -645,6 +654,7 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
     # 通常のチャットフロー・RHDH経由フローの両方に効く。
     topics_awaiting_metadata_registration: set[tuple[str, str]] = set()
     metadata_reminder_sent = False
+    plan_nudges = 0
     last_registration_error = ""
     for _ in range(_max_iterations(agent_name)):
         try:
@@ -710,6 +720,16 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
         messages.append(ai_message)
         new_messages.append(ai_message)
         if not tool_calls:
+            # まだ 1 つもツールを呼んでいないのに、手順だけ書いて終わろうとしたら、「いま呼んで」と、やり直させる (2 回まで)
+            if (plan_nudges < 2 and not any(isinstance(m, ToolMessage) for m in new_messages)
+                    and _is_plan_only(ai_message.content)):
+                plan_nudges += 1
+                log.warning("plan_only_reply_nudged", node=agent_name, n=plan_nudges)
+                new_messages.pop()      # 手順だけの返信は、ユーザーには見せない (モデルには、messages に残して、続きを書かせる)
+                messages.append(HumanMessage(content=(
+                    "手順の説明は不要です。いま、必要なツールを実際に呼んでください。"
+                    "ツールの結果が出てから、その結果で、答えてください。")))
+                continue
             if topics_awaiting_metadata_registration and not metadata_reminder_sent:
                 metadata_reminder_sent = True
                 topic_name, service_name = next(iter(topics_awaiting_metadata_registration))
