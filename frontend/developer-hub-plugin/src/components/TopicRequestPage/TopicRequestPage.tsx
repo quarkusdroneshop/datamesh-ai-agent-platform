@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { useEntity } from '@backstage/plugin-catalog-react';
 import { useApi, configApiRef } from '@backstage/core-plugin-api';
 import { sendChatMessage, approveTask, ChatResponse } from '../../api';
 
@@ -14,7 +13,6 @@ type Phase = 'idle' | 'sending' | 'awaiting-approval' | 'approving' | 'done' | '
 function buildRequestMessage(
   topicName: string,
   site: string,
-  repoSlug: string | undefined,
   comment: string,
 ): string {
   const lines = [
@@ -22,26 +20,20 @@ function buildRequestMessage(
     `トピック名: ${topicName}`,
     `対象サイト: ${site}`,
   ];
-  if (repoSlug) {
-    lines.push(`対象リポジトリ: ${repoSlug}`);
-  }
   lines.push(`追加コメント: ${comment.trim() || '(なし)'}`);
   lines.push(
     'このトピックが対象サイトの実ブローカーに既に存在する場合は何もせず、' +
-      '存在しない場合のみ、追加コメントおよび対象リポジトリのソースコード/README' +
-      'から説明文を組み立てた上で新規作成してください。',
+      '存在しない場合のみ、Kafka トピックだけを新規作成してください (OpenMetadata には登録しません)。',
   );
   return lines.join('\n');
 }
 
 export const TopicRequestContent = () => {
-  const { entity } = useEntity();
   const config = useApi(configApiRef);
   const baseUrl =
     config.getOptionalString('aiAgent.baseUrl') ??
     config.getOptionalString('kafkaTopicRequest.apiBaseUrl') ??
     '';
-  const repoSlug = entity.metadata.annotations?.['github.com/project-slug'];
 
   const [topicName, setTopicName] = useState('');
   const [site, setSite] = useState(SITES[0].value);
@@ -83,7 +75,7 @@ export const TopicRequestContent = () => {
     setThreadId(newThreadId);
 
     try {
-      const message = buildRequestMessage(topicName.trim(), site, repoSlug, comment);
+      const message = buildRequestMessage(topicName.trim(), site, comment);
       const res: ChatResponse = await sendChatMessage(
         baseUrl,
         message,
@@ -167,13 +159,6 @@ export const TopicRequestContent = () => {
             disabled={phase === 'sending' || phase === 'approving'}
           />
         </div>
-
-        {repoSlug && (
-          <p style={{ color: '#888', fontSize: '12px', marginBottom: '16px' }}>
-            対象リポジトリ: {repoSlug}(このカタログエンティティの
-            github.com/project-slug アノテーションから取得)
-          </p>
-        )}
 
         <button
           type="submit"
