@@ -1,4 +1,7 @@
 #!/bin/bash
+# 注意: 新しいクラスターでは、サイトのパスワードを使わない方式を推奨する。
+#   quarkusdroneshop-ansible で `./droneshop.sh secrets check` / `secrets apply` (サイトの kubeconfig から、同じ Secret を作る)。
+#   このスクリプトは、kubeconfig が無い場合の代替として残している。
 set -e
 # =============================================================================
 # Script Name: provision-site-view-tokens.sh
