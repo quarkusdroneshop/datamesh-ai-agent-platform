@@ -597,6 +597,18 @@ def _partial_result_notice(new_messages: list, context_length_error: bool = True
     文言を出すと、利用者は的外れな対処(質問を絞る等)を試みてしまうため、
     原因に応じて文言を分ける。"""
     tool_messages = [m for m in new_messages if isinstance(m, ToolMessage) and getattr(m, "name", None)]
+    # GPU を止めた直後は、まとめを作るモデル (Qwen4) 自身が止まる。これはエラーではなく想定どおり。
+    # 「一時的なエラー」と出すと、止まったのか分からなくなるので、結果を、そのまま、はっきり伝える。
+    for m in tool_messages:
+        if m.name == "gpu_down":
+            try:
+                d = json.loads(m.content)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                d = None
+            if isinstance(d, dict) and d.get("success") is not False and not d.get("error"):
+                return ("GPU を停止しました (`gpu_down`: 成功)。モデル (Qwen4) も止まったため、このあとの応答は、"
+                        "これで終わりです。AWS のインスタンスが終了するまで、数分かかります。\n"
+                        "もう一度使うときは、「GPU を起動して」と送ってください。")
     if context_length_error:
         lines = [
             "⚠️ 応答のまとめ生成中にコンテキスト長の上限を超えたため、最後まで完了できませんでした。",

@@ -77,3 +77,11 @@ def test_tool_status_detail_shows_path_but_not_content():
     assert G._tool_status_detail("run_maven", {"goal": "test"}) == " (test)"
     assert G._tool_status_detail("unknown_tool", {"a": 1}) == ""
     assert G._tool_status_detail("write_file", None) == ""
+
+
+def test_gpu_down_success_notice_is_not_an_error():
+    from langchain_core.messages import ToolMessage
+    ok = ToolMessage(content='{"success": true}', name="gpu_down", tool_call_id="1")
+    assert "GPU を停止しました" in G._partial_result_notice([ok], False)
+    ng = ToolMessage(content='{"success": false, "error": "x"}', name="gpu_down", tool_call_id="2")
+    assert "一時的なエラー" in G._partial_result_notice([ng], False)
