@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from typing import Any
 
@@ -49,9 +50,26 @@ def _run(args: list[str], timeout: int = 30) -> tuple[bool, str]:
         return False, f"コマンドが見つかりません: {_OC_CMD}"
 
 
+_SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+
+
+def _oc_available() -> bool:
+    """oc / kubectl がこのコンテナにあるか。オーケストレーターのイメージには入っていない。"""
+    return shutil.which(_OC_CMD) is not None
+
+
 def _site_k8s_config(site: str) -> tuple[str, str] | None:
     """<site>_K8S_API_SERVER / <site>_K8S_TOKEN 環境変数から接続情報を返す。
-    未設定の場合は None (呼び出し元でエラーとして返す)。"""
+    未設定の場合は None (呼び出し元でエラーとして返す)。
+    site が "self" のときは、このPodのサービスアカウント (自身のドメイン) の接続情報を返す。"""
+    if site == "self":
+        try:
+            with open(f"{_SA_DIR}/token") as f:
+                token = f.read().strip()
+        except OSError:
+            return None
+        host = os.environ.get("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc")
+        return f"https://{host}:{os.environ.get('KUBERNETES_SERVICE_PORT', '443')}", token
     api_server = os.environ.get(f"{site.upper()}_K8S_API_SERVER")
     token = os.environ.get(f"{site.upper()}_K8S_TOKEN")
     if not api_server or not token:
@@ -76,11 +94,15 @@ def _site_api_get(site: str, path: str) -> tuple[bool, Any]:
             # NOTE: 各サイトのKubernetes APIサーバー証明書はサイトごとのクラスタ内CAが
             # 発行しており、このコンテナイメージにCAバンドルを同梱していないため
             # 検証をスキップする(tools/kafka/admin_tools.py の _set_mm2_pause と同じ理由)。
-            verify=False,
+            verify=(f"{_SA_DIR}/ca.crt" if site == "self" and os.path.exists(f"{_SA_DIR}/ca.crt") else False),
             timeout=_API_TIMEOUT_SECONDS,
         )
+        if resp.status_code == 403 and site == "self":
+            return False, (f"権限がありません (403): このAI Agent のサービスアカウントに、{path} の読み取り権限がありません。"
+                           "クラスターの管理者に、view 相当の権限を付けてもらってください")
         resp.raise_for_status()
-        return True, resp.json()
+        ctype = resp.headers.get("content-type", "")
+        return True, (resp.json() if "json" in ctype else resp.text)
     except Exception as e:
         return False, str(e)
 
@@ -122,11 +144,12 @@ def list_namespaces(site: str = "") -> dict[str, Any]:
     if (err := _validate_site(site)) is not None:
         return {"error": err, "success": False}
 
-    if not site:
+    if not site and _oc_available():
         ok, output = _run(["get", "namespaces"])
         if not ok:
             return {"error": output, "success": False}
         return {"site": "self", "namespaces": output, "success": True}
+    site = site or "self"
 
     ok, data = _site_api_get(site, "/api/v1/namespaces")
     if not ok:
@@ -156,7 +179,7 @@ def get_pods(namespace: str = "", label_selector: str = "", site: str = "") -> d
     if (err := _validate_site(site)) is not None:
         return {"error": err, "success": False}
 
-    if not site:
+    if not site and _oc_available():
         ns = namespace or _NAMESPACE
         args = ["get", "pods", "-n", ns, "-o", "wide"]
         if label_selector:
@@ -170,6 +193,8 @@ def get_pods(namespace: str = "", label_selector: str = "", site: str = "") -> d
         log.info("get_pods.success", namespace=ns)
         return {"site": "self", "namespace": ns, "pods": output, "success": True}
 
+    if not site:
+        site, namespace = "self", namespace or _NAMESPACE
     if not namespace:
         return {"error": "site を指定する場合、namespace も指定してください。", "success": False}
 
@@ -212,11 +237,12 @@ def list_services(namespace: str, site: str = "") -> dict[str, Any]:
     if (err := _validate_site(site)) is not None:
         return {"error": err, "success": False}
 
-    if not site:
+    if not site and _oc_available():
         ok, output = _run(["get", "services", "-n", namespace, "-o", "wide"])
         if not ok:
             return {"error": output, "success": False}
         return {"site": "self", "namespace": namespace, "services": output, "success": True}
+    site = site or "self"
 
     ok, data = _site_api_get(site, f"/api/v1/namespaces/{namespace}/services")
     if not ok:
@@ -250,11 +276,12 @@ def list_routes(namespace: str, site: str = "") -> dict[str, Any]:
     if (err := _validate_site(site)) is not None:
         return {"error": err, "success": False}
 
-    if not site:
+    if not site and _oc_available():
         ok, output = _run(["get", "routes", "-n", namespace, "-o", "wide"])
         if not ok:
             return {"error": output, "success": False}
         return {"site": "self", "namespace": namespace, "routes": output, "success": True}
+    site = site or "self"
 
     ok, data = _site_api_get(
         site, f"/apis/route.openshift.io/v1/namespaces/{namespace}/routes"
@@ -285,6 +312,11 @@ def get_pod_logs(pod_name: str, namespace: str = "", tail_lines: int = 100) -> d
         tail_lines: 取得する末尾行数 (デフォルト 100)
     """
     ns = namespace or _NAMESPACE
+    if not _oc_available():
+        ok, text = _site_api_get("self", f"/api/v1/namespaces/{ns}/pods/{pod_name}/log?tailLines={int(tail_lines)}")
+        if not ok:
+            return {"error": str(text), "success": False}
+        return {"pod": pod_name, "namespace": ns, "logs": str(text).strip(), "success": True}
     args = ["logs", pod_name, "-n", ns, f"--tail={tail_lines}"]
 
     ok, output = _run(args, timeout=15)
@@ -305,6 +337,13 @@ def get_deployment_status(deployment_name: str, namespace: str = "") -> dict[str
         namespace: 対象 Namespace
     """
     ns = namespace or _NAMESPACE
+    if not _oc_available():
+        ok, d = _site_api_get("self", f"/apis/apps/v1/namespaces/{ns}/deployments/{deployment_name}")
+        if not ok:
+            return {"error": str(d), "success": False}
+        st = d.get("status", {})
+        return {"deployment": deployment_name, "namespace": ns, "replicas": st.get("replicas", 0),
+                "ready": st.get("readyReplicas", 0), "available": st.get("availableReplicas", 0), "success": True}
     args = [
         "get", "deployment", deployment_name, "-n", ns,
         "-o", "jsonpath={.status.replicas}/{.status.readyReplicas}/{.status.availableReplicas}"
@@ -336,6 +375,18 @@ def get_events(namespace: str = "", resource_name: str = "") -> dict[str, Any]:
         resource_name: 特定リソース名でフィルタ (任意)
     """
     ns = namespace or _NAMESPACE
+    if not _oc_available():
+        path = f"/api/v1/namespaces/{ns}/events"
+        if resource_name:
+            path += f"?fieldSelector=involvedObject.name%3D{resource_name}"
+        ok, data = _site_api_get("self", path)
+        if not ok:
+            return {"error": str(data), "success": False}
+        items = sorted(data.get("items", []), key=lambda e: e.get("lastTimestamp") or e.get("eventTime") or "")[-50:]
+        events = [{"time": e.get("lastTimestamp") or e.get("eventTime") or "", "type": e.get("type", ""), "reason": e.get("reason", ""),
+                   "object": f"{e.get('involvedObject', {}).get('kind', '')}/{e.get('involvedObject', {}).get('name', '')}",
+                   "message": (e.get("message") or "")[:300]} for e in items]
+        return {"namespace": ns, "events": events, "success": True}
     args = ["get", "events", "-n", ns, "--sort-by=.lastTimestamp"]
     if resource_name:
         args += ["--field-selector", f"involvedObject.name={resource_name}"]
