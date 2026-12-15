@@ -138,6 +138,33 @@ def test_operations_intent(text):
     assert route_to_agent({"intent": "operations"}) == "operations"
 
 
+@pytest.mark.parametrize("text", [
+    # 運用の状況・問題の質問は、メタデータ検索 (対象を聞き返してしまう) ではなく、OpsManager の状態を読む operations へ
+    "現在運用上問題となっている箇所はあるか？",
+    "いま異常な箇所はありますか",
+    "運用上の問題を教えて",
+    "システムの状況を教えて",
+    "OpsManagerの状況を教えて",
+    "基盤の稼働状況は",
+    "止まっているものはある？",
+    "何か落ちてない？",
+])
+def test_operations_status_questions(text):
+    assert classify_intent(text) == "operations"
+    assert route_to_agent({"intent": "operations"}) == "operations"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("orders-upが止まってる、再起動して", "workflow"),     # 変更を伴う依頼は、承認付きの workflow
+    ("コードのエラーを修正して", "coding"),
+    ("データを検索して", "metadata_search"),                # 汎用の検索語は、これまでどおり
+    ("顧客情報を検索して", "data_search"),
+    ("テーブルの説明を教えてください", "metadata_search"),
+])
+def test_status_patterns_do_not_shadow_other_intents(text, expected):
+    assert classify_intent(text) == expected
+
+
 @pytest.mark.parametrize("text,expected", [
     # 変更を伴う操作は、読み取り専用の operations ではなく、承認付きの workflow / coding へ
     ("counterを再起動して", "workflow"),

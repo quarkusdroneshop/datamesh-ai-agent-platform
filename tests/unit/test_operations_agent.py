@@ -36,3 +36,10 @@ def test_prompt_points_to_other_agents_for_changes():
     p = A.SYSTEM_PROMPT
     assert "ワークフローエージェント" in p and "コーディングエージェント" in p
     assert "読み取り" in p
+
+
+def test_operations_agent_reads_ops_status_first():
+    # 「いま運用上の問題はあるか」は、OpsManager の状態 (get_ops_status) を最初に読んで答える。対象を聞き返さない
+    assert "get_ops_status" in _names(A.OPERATIONS_TOOLS)
+    p = A.SYSTEM_PROMPT
+    assert "get_ops_status" in p and "最初に" in p and "聞き返" in p

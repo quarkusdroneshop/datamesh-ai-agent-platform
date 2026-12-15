@@ -37,3 +37,19 @@ def test_map_requests_route_to_schema_agent():
     for text in ["Customer UIをマップに追加して", "データメッシュのマップにアプリを反映して"]:
         intent = classify_intent_detailed(text)
         assert "schema" in str(intent).lower(), (text, intent)
+
+
+def test_get_ops_status_calls_console_and_returns_problems(monkeypatch):
+    monkeypatch.setenv("DATAMESH_CONSOLE_TOKEN", "secret")
+    body = {"ok": True, "summary": "異常 1 件、注意 0 件", "counts": {"down": 1, "warn": 0},
+            "problems": [{"level": "down", "area": "PostgreSQL", "target": "B サイト droneshopdb", "message": "起動していない"}]}
+    with patch.object(ct.httpx, "request", return_value=_Resp(200, body)) as req:
+        r = ct.get_ops_status.invoke({})
+    assert r["success"] and r["problems"][0]["area"] == "PostgreSQL" and r["counts"]["down"] == 1
+    assert req.call_args.args[0] == "GET" and req.call_args.args[1].endswith("/api/ops-summary")
+
+
+def test_get_ops_status_reports_connection_error():
+    with patch.object(ct.httpx, "request", side_effect=RuntimeError("boom")):
+        r = ct.get_ops_status.invoke({})
+    assert not r["success"] and "接続できません" in r["error"]

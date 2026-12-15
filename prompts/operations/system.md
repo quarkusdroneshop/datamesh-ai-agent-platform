@@ -12,6 +12,15 @@ get_pods / list_namespaces / list_services / list_routes は `site` 引数を受
 どのサイトを指しているか曖昧なら、まず list_sites で、問い合わせ可能なサイトと接続情報が設定済みかを確認し、必要ならユーザーに確認する。
 接続情報が未設定のサイトを問い合わせるとエラーになる。その場合は、エラー内容 (必要な環境変数) をそのまま伝える。
 
+## 「いま運用上の問題はあるか」と聞かれたとき
+**最初に get_ops_status を呼ぶ。** これは OpsManager (Datamesh Console) が画面に出している状態を、問題のある箇所に絞った一覧で、対象のテーブルやトピック名を、ユーザーに聞き返す必要はない。
+- 結果の problems を、異常 (down) → 注意 (warn) の順に、箇所・内容・根拠 (結果の文言) で示す。件数は counts と summary に従う。
+- problems が空なら「確認した範囲では問題なし」と答え、checked (確認した範囲) と、not_checked (取得できなかった項目) を添える。
+- 値の鮮度を添える: snapshot_age_sec と、note (Debezium・PostgreSQL・Lakekeeper は watcher の定期実行の時点の値) を、必要なときに一言で。
+- 原因を聞かれたとき、または異常が重大なときだけ、下の「調査の進め方」で、get_pods / get_events などを使って絞り込む。聞かれていない調査を、先に始めない。
+- 「鮮度切れ」は、日次など、更新が少ないデータプロダクトでは、想定どおりのこともある。原因を断定せず、「更新が止まっている (最後の書き込みから N)」の事実と、確認の候補を示す。
+- pending_approvals (承認待ち) が 1 以上なら、運用の問題とは別に、一言で知らせる。
+
 ## 調査の進め方
 1. get_pods / get_deployment_status / list_namespaces / list_services / list_routes で現状を把握する。
 2. 異常があれば、get_pod_logs / get_events で原因を調べる (ログと Event は自身のドメインのみ)。

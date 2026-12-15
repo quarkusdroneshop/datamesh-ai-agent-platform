@@ -105,4 +105,16 @@ def remove_datamesh_app(app_id: str) -> dict[str, Any]:
     return {"success": True, **res} if ok else {"success": False, "error": res}
 
 
+@tool
+def get_ops_status() -> dict[str, Any]:
+    """OpsManager (Datamesh Console) が画面に出している、いまの運用状態を、問題のある箇所に絞って返す (読み取り専用)。
+    「いま運用上の問題はあるか」「異常な箇所は」「システムの状況は」のような質問には、最初にこのツールを呼ぶこと。
+    基盤 (Kafka・Flink・Apicurio・Lakekeeper・MinIO・Trino・Skupper・Debezium・PostgreSQL)、データプロダクトの Flink ジョブ、
+    出力トピックの鮮度、スキーマ、承認待ちの件数を含む。結果の problems は、異常 (down) を先に、注意 (warn) を後に並べてある。"""
+    ok, res = _call("GET", "/api/ops-summary")
+    return {"success": True, **res} if ok else {"success": False, "error": res}
+
+
 DATAMESH_TOOLS = [list_datamesh_apps, register_datamesh_app, remove_datamesh_app]
+# 読み取り専用 (運用エージェント用)
+DATAMESH_READ_TOOLS = [get_ops_status]

@@ -21,6 +21,7 @@ from langgraph.prebuilt import create_react_agent
 from agent.common.llm import get_llm
 from tools.filesystem.filesystem_tools import list_directory, read_file, search_files
 from tools.git.git_tools import git_list_branches, git_log, git_read_file, git_search_source
+from tools.datamesh.console_tools import get_ops_status
 from tools.governance import check_required_config
 from tools.openshift.openshift_tools import (
     get_deployment_status,
@@ -37,6 +38,7 @@ from tools.workflow import list_runbooks, verify_deployment_ready
 SYSTEM_PROMPT = (Path(__file__).parent.parent.parent / "prompts/operations/system.md").read_text()
 
 OPERATIONS_TOOLS = [
+    get_ops_status,
     list_sites,
     list_namespaces,
     get_pods,
