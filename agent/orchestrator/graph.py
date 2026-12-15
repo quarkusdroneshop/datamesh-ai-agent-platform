@@ -864,7 +864,14 @@ def intent_classifier_node(state: AgentState) -> dict:
             for m in messages[-6:-1]
         )
         if isinstance(prev_text, str) and "承認" in prev_text:
-            intent, matched_pattern = "schema_sync", "(pending_approval_continuation)"
+            # 承認を求めたのは、前のターンの担当 (GPU の確保なら workflow など)。その担当に戻す。
+            # schema_sync に固定すると、別の担当の承認の返信が、スキーマ担当に渡ってしまう。
+            prev_intent = state.get("intent") or ""
+            if prev_intent and prev_intent not in ("unknown", "chitchat"):
+                intent = prev_intent
+            else:
+                intent = "schema_sync"
+            matched_pattern = "(pending_approval_continuation)"
         elif recent_write_tool_call:
             intent, matched_pattern = "schema_sync", "(pending_retry_continuation)"
 
