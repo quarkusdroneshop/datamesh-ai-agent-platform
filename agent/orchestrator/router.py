@@ -52,6 +52,12 @@ _INTENT_PATTERNS: list[tuple[str, list[str]]] = [
         "(スキーマ|イベント).*互換", "互換性.*(確認|検証|チェック)", "後方互換", "avro.*(互換|比較)",
         "事後条件.*(検証|実環境)", "仕様どおり.*(動|確認|検証)", "e2e.*(検証|確認)",
     ]),
+    # データ品質の結果 (OpenMetadata) — 運用 (operations) の「エラー + あるか」より先に拾う。search_agent の
+    # get_data_quality_overview が、失敗したルールを、テーブルごとに返す。品質ルールの新規作成 ("品質.*ルール") は schema_sync が先に判定する。
+    ("metadata_search", [
+        # 作成・追加・削除などの依頼 (品質ルールの新規作成) は、除く
+        r"(?s)^(?!.*(ルール|作成|追加|登録|削除|rule|create|add)).*(品質.*(チェック|エラー|失敗|異常|問題|状況|結果|状態)|データ品質|quality.*(error|fail|check|result|status))",
+    ]),
     # Operations (状況の質問) — 「いま運用上の問題はあるか」「異常は」「システムの状況は」。OpsManager の状態を読んで答える。
     # 変更を伴う語 (再起動・スケール・実装など) は上の workflow / coding が先に判定する。メタデータ検索の汎用語
     # ("検索" など) には取られないよう、governance / metadata_search より前に置く。

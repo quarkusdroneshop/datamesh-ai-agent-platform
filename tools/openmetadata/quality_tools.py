@@ -83,6 +83,7 @@ def get_data_quality_overview() -> dict:
         client = get_openmetadata_client()
         test_cases = client.get_all_quality_test_cases()
         passed = failed = not_run = 0
+        failed_rules: list[dict] = []
         for tc in test_cases:
             result = tc.get("testCaseResult") or {}
             status = result.get("testCaseStatus")
@@ -90,6 +91,16 @@ def get_data_quality_overview() -> dict:
                 passed += 1
             elif status == "Failed":
                 failed += 1
+                if len(failed_rules) < 30:
+                    # entityLink 例: <#E::table::service.db.schema.table::columns::col> → 対象のテーブル (と列)
+                    link = tc.get("entityLink") or ""
+                    failed_rules.append({
+                        "name": tc.get("name", ""),
+                        "table": link.split("::")[2] if link.count("::") >= 2 else (tc.get("fullyQualifiedName") or "").rsplit(".", 1)[0],
+                        "column": link.split("::")[4] if link.count("::") >= 4 else "",
+                        "testDefinition": (tc.get("testDefinition") or {}).get("name", ""),
+                        "result": (result.get("result") or "")[:200],
+                    })
             else:
                 not_run += 1
         return {
@@ -97,6 +108,7 @@ def get_data_quality_overview() -> dict:
             "passedRules": passed,
             "failedRules": failed,
             "notRunRules": not_run,
+            "failed": failed_rules,   # 失敗したルール (最大 30 件)。どのテーブルのどのチェックかを答えるのに使う
             "success": True,
         }
     except Exception as e:
