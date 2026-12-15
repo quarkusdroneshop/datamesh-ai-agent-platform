@@ -154,7 +154,7 @@ def list_namespaces(site: str = "") -> dict[str, Any]:
     ok, data = _site_api_get(site, "/api/v1/namespaces")
     if not ok and "403" in str(data) and site != "self":
         # 各サイトの閲覧用トークンは、アプリの Namespace だけの view 権限で、クラスター全体の Namespace 一覧は読めない (仕様)
-        known = [n for n in os.getenv("SITE_NAMESPACES", "quarkusdroneshop-demo,quarkusdroneshop-cicd").split(",") if n]
+        known = [n for n in os.getenv("SITE_NAMESPACES", "quarkusdroneshop-demo").split(",") if n]
         return {"site": site, "namespaces": [{"name": n, "status": "readable"} for n in known], "success": True,
                 "note": "このトークンはクラスター全体の Namespace 一覧を読めません。上の Namespace を、get_pods(namespace=...) で調べてください。"}
     if not ok:
@@ -255,7 +255,7 @@ def find_unhealthy_pods(site: str = "", namespaces: str = "") -> dict[str, Any]:
 
     Args:
         site: "asite"/"bsite"/"csite"。空文字なら自身のドメイン (このAI Agentが動いているクラスター)。
-        namespaces: 調べる Namespace をカンマ区切りで (空なら、サイトは quarkusdroneshop-demo と quarkusdroneshop-cicd、
+        namespaces: 調べる Namespace をカンマ区切りで (空なら、サイトは quarkusdroneshop-demo だけ。サイトの閲覧用トークンは、この Namespace の view 権限だけを持つ。
             自身のドメインは、読める主な Namespace)。
     """
     if (err := _validate_site(site)) is not None:
@@ -263,18 +263,23 @@ def find_unhealthy_pods(site: str = "", namespaces: str = "") -> dict[str, Any]:
     if namespaces:
         targets = [n.strip() for n in namespaces.split(",") if n.strip()]
     elif site:
-        targets = [n for n in os.getenv("SITE_NAMESPACES", "quarkusdroneshop-demo,quarkusdroneshop-cicd").split(",") if n]
+        targets = [n for n in os.getenv("SITE_NAMESPACES", "quarkusdroneshop-demo").split(",") if n]
     else:
         targets = [n for n in os.getenv(
             "SELF_NAMESPACES",
             "ai-agent-platform,ai-model-serving,datamesh-console,openmetadata,quarkusdroneshop-rhdh,keycloak").split(",") if n]
     bad: list[dict] = []
     errors: list[str] = []
+    not_readable: list[str] = []
     checked = 0
     for ns in targets:
         r = get_pods.invoke({"namespace": ns, "site": site})
         if not r.get("success") or not isinstance(r.get("pods"), list):
-            errors.append(f"{ns}: {str(r.get('error', '不明'))[:120]}")
+            if "403" in str(r.get("error", "")):
+                # 閲覧用トークンの権限の範囲外 (設計どおり)。故障やトークンの不具合ではない
+                not_readable.append(ns)
+            else:
+                errors.append(f"{ns}: {str(r.get('error', '不明'))[:120]}")
             continue
         for pod in r["pods"]:
             checked += 1
@@ -288,7 +293,10 @@ def find_unhealthy_pods(site: str = "", namespaces: str = "") -> dict[str, Any]:
         by_app.setdefault(f"{b['namespace']}/{b['app'] or b['pod']}", []).append(b["problem"] or b["phase"] or "not ready")
     return {"site": site or "self", "checked_pods": checked, "namespaces": targets, "unhealthy": bad[:50],
             "unhealthy_count": len(bad), "by_app": {k: sorted(set(v)) for k, v in by_app.items()},
-            "errors": errors, "success": True}
+            "errors": errors, "not_readable_namespaces": not_readable,
+            **({"note": "not_readable_namespaces は、このトークンの権限の範囲外 (設計どおり) で、読めなかった Namespace。"
+                        "権限の不具合ではなく、これらの Pod の状態は未確認。"} if not_readable else {}),
+            "success": True}
 
 
 @tool

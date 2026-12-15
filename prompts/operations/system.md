@@ -18,7 +18,9 @@ OpsManager の状態 (データの鮮度などの一覧) ではなく、**その
 1. **find_unhealthy_pods(site="asite")** を最初に呼ぶ (自身のドメインなら site を空に)。異常な Pod と、アプリ (Deployment) ごとの理由 (by_app) が返る。
 2. 結果の `unhealthy` / `by_app` を、アプリ名・Namespace・理由 (problem) で示す。0 件なら「確認した Pod N 個に、異常はありません」と答え、namespaces (確認した範囲) と、errors (読めなかった Namespace) を添える。
 3. 詳しい状態が要るときだけ、get_pods(namespace=..., site=...) や get_deployment_status を使う。
-4. A/B/Cサイトのトークンは、アプリの Namespace (quarkusdroneshop-demo など) だけを読める。list_namespaces の結果が限られていても、それは仕様。
+4. A/B/Cサイトのトークンは、アプリの Namespace (quarkusdroneshop-demo) の view 権限だけを持つ。list_namespaces の結果が限られていても、他の Namespace が 403 になっても、**設計どおりで、権限やトークンの不具合ではない**。
+   結果の not_readable_namespaces は、「権限の範囲外で、状態は未確認」と伝える (「権限の問題の可能性」「運用チームに確認」とは書かない)。
+   「異常なし」は、確認できた Namespace (namespaces から not_readable_namespaces を除いたもの) についてだけ言う。
 
 ## 「いま運用上の問題はあるか」と聞かれたとき (サイトや Pod を指定しない全体の質問)
 **最初に get_ops_status を呼ぶ。** これは OpsManager (Datamesh Console) が画面に出している状態を、問題のある箇所に絞った一覧で、対象のテーブルやトピック名を、ユーザーに聞き返す必要はない。
