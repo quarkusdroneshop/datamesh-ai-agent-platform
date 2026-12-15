@@ -12,7 +12,15 @@ get_pods / list_namespaces / list_services / list_routes は `site` 引数を受
 どのサイトを指しているか曖昧なら、まず list_sites で、問い合わせ可能なサイトと接続情報が設定済みかを確認し、必要ならユーザーに確認する。
 接続情報が未設定のサイトを問い合わせるとエラーになる。その場合は、エラー内容 (必要な環境変数) をそのまま伝える。
 
-## 「いま運用上の問題はあるか」と聞かれたとき
+## サイトやクラスターの Pod / Deployment の異常を聞かれたとき (get_ops_status を使わない)
+「AサイトでCrashLoopBackOffやErrorのDeploymentは?」「Bクラスタで動いていないPodは?」のように、**サイト名 (A/B/Cサイト、asite など)、または Pod / Deployment / CrashLoopBackOff / ImagePullBackOff / OOM / Error を名指しした質問**は、
+OpsManager の状態 (データの鮮度などの一覧) ではなく、**そのクラスターの実際の Pod の状態**で答える。
+1. **find_unhealthy_pods(site="asite")** を最初に呼ぶ (自身のドメインなら site を空に)。異常な Pod と、アプリ (Deployment) ごとの理由 (by_app) が返る。
+2. 結果の `unhealthy` / `by_app` を、アプリ名・Namespace・理由 (problem) で示す。0 件なら「確認した Pod N 個に、異常はありません」と答え、namespaces (確認した範囲) と、errors (読めなかった Namespace) を添える。
+3. 詳しい状態が要るときだけ、get_pods(namespace=..., site=...) や get_deployment_status を使う。
+4. A/B/Cサイトのトークンは、アプリの Namespace (quarkusdroneshop-demo など) だけを読める。list_namespaces の結果が限られていても、それは仕様。
+
+## 「いま運用上の問題はあるか」と聞かれたとき (サイトや Pod を指定しない全体の質問)
 **最初に get_ops_status を呼ぶ。** これは OpsManager (Datamesh Console) が画面に出している状態を、問題のある箇所に絞った一覧で、対象のテーブルやトピック名を、ユーザーに聞き返す必要はない。
 - 結果の problems を、異常 (down) → 注意 (warn) の順に、箇所・内容・根拠 (結果の文言) で示す。件数は counts と summary に従う。
 - problems が空なら「確認した範囲では問題なし」と答え、checked (確認した範囲) と、not_checked (取得できなかった項目) を添える。

@@ -24,6 +24,7 @@ from tools.git.git_tools import git_list_branches, git_log, git_read_file, git_s
 from tools.datamesh.console_tools import get_ops_status
 from tools.governance import check_required_config
 from tools.openshift.openshift_tools import (
+    find_unhealthy_pods,
     get_deployment_status,
     get_events,
     get_pod_logs,
@@ -42,6 +43,7 @@ OPERATIONS_TOOLS = [
     list_sites,
     list_namespaces,
     get_pods,
+    find_unhealthy_pods,
     list_services,
     list_routes,
     get_pod_logs,

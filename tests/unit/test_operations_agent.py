@@ -43,3 +43,10 @@ def test_operations_agent_reads_ops_status_first():
     assert "get_ops_status" in _names(A.OPERATIONS_TOOLS)
     p = A.SYSTEM_PROMPT
     assert "get_ops_status" in p and "最初に" in p and "聞き返" in p
+
+
+def test_operations_agent_looks_at_real_pods_for_site_questions():
+    # 「AサイトのCrashLoopBackOffのDeploymentは?」は、OpsManager の状態ではなく、そのクラスターの実際の Pod で答える
+    assert "find_unhealthy_pods" in _names(A.OPERATIONS_TOOLS)
+    p = A.SYSTEM_PROMPT
+    assert "find_unhealthy_pods" in p and "get_ops_status を使わない" in p

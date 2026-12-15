@@ -248,6 +248,50 @@ def get_pods(namespace: str = "", label_selector: str = "", site: str = "") -> d
 
 
 @tool
+def find_unhealthy_pods(site: str = "", namespaces: str = "") -> dict[str, Any]:
+    """異常な Pod (CrashLoopBackOff / Error / ImagePullBackOff / OOMKilled / 起動していない) を、まとめて探す。
+    「AサイトでCrashLoopBackOffやErrorのDeploymentは?」のように、サイトやクラスターの Pod / Deployment の
+    異常を聞かれたときに、最初に使う (OpsManager の状態 get_ops_status ではなく、クラスターの実際の Pod を見る)。
+
+    Args:
+        site: "asite"/"bsite"/"csite"。空文字なら自身のドメイン (このAI Agentが動いているクラスター)。
+        namespaces: 調べる Namespace をカンマ区切りで (空なら、サイトは quarkusdroneshop-demo と quarkusdroneshop-cicd、
+            自身のドメインは、読める主な Namespace)。
+    """
+    if (err := _validate_site(site)) is not None:
+        return {"error": err, "success": False}
+    if namespaces:
+        targets = [n.strip() for n in namespaces.split(",") if n.strip()]
+    elif site:
+        targets = [n for n in os.getenv("SITE_NAMESPACES", "quarkusdroneshop-demo,quarkusdroneshop-cicd").split(",") if n]
+    else:
+        targets = [n for n in os.getenv(
+            "SELF_NAMESPACES",
+            "ai-agent-platform,ai-model-serving,datamesh-console,openmetadata,quarkusdroneshop-rhdh,keycloak").split(",") if n]
+    bad: list[dict] = []
+    errors: list[str] = []
+    checked = 0
+    for ns in targets:
+        r = get_pods.invoke({"namespace": ns, "site": site})
+        if not r.get("success") or not isinstance(r.get("pods"), list):
+            errors.append(f"{ns}: {str(r.get('error', '不明'))[:120]}")
+            continue
+        for pod in r["pods"]:
+            checked += 1
+            if pod.get("phase") == "Succeeded":
+                continue          # 完了した Job / Build の Pod
+            if pod.get("problem") or not pod.get("ready") or pod.get("phase") in ("Failed", "Pending", "Unknown"):
+                bad.append({"namespace": ns, "pod": pod["name"], "app": pod.get("app", ""), "phase": pod.get("phase"),
+                            "problem": pod.get("problem") or "", "ready": pod.get("ready"), "restarts": pod.get("restarts", 0)})
+    by_app: dict[str, list[str]] = {}
+    for b in bad:
+        by_app.setdefault(f"{b['namespace']}/{b['app'] or b['pod']}", []).append(b["problem"] or b["phase"] or "not ready")
+    return {"site": site or "self", "checked_pods": checked, "namespaces": targets, "unhealthy": bad[:50],
+            "unhealthy_count": len(bad), "by_app": {k: sorted(set(v)) for k, v in by_app.items()},
+            "errors": errors, "success": True}
+
+
+@tool
 def list_services(namespace: str, site: str = "") -> dict[str, Any]:
     """指定 Namespace の Service 一覧を取得する。
 

@@ -415,7 +415,7 @@ class ScheduledTaskBridge:
         if self._known_topic_fqns is None:
             self._known_topic_fqns = current_fqns
             self._emit(self._make_topic_record(
-                "(全体)", "ok", f"初回チェック: 既存トピック {len(current_fqns)} 件をベースラインとして記録"
+                "(全体)", "ok", f"トピック {len(current_fqns)} 件を確認しました (今後、増えたものを「新しいトピック」として知らせます)"
             ))
             return
 
@@ -464,7 +464,7 @@ class ScheduledTaskBridge:
         if previous is None:
             return self._make_record(
                 fqn, "ok",
-                f"初回チェック: カラム数={columns}"
+                f"確認: カラム数={columns}"
                 + (f", 品質スコア={quality_score:.1f}" if quality_score is not None else ""),
             )
 
