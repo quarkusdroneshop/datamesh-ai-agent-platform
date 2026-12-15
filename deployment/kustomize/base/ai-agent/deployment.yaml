@@ -274,13 +274,15 @@ spec:
           resources:
             requests:
               cpu: "500m"
-              memory: "512Mi"
+              memory: "1Gi"
             limits:
               # kafka-topics.sh (CLI) はツール呼び出しごとにJVMを新規起動するため、
               # 従来の500mでは実測40秒前後かかっていた。JVM起動を現実的な時間に
               # 収めるためCPU上限を引き上げる。
               cpu: "1500m"
-              memory: "1Gi"
+              # Coding Agent の run_maven (Maven + テストの JVM) が、この Pod の中で動く。1Gi だと OOMKilled で
+              # Pod が落ち、実行中のウィザードが 502 / network error で失敗した (2026-12-15)。
+              memory: "4Gi"
           livenessProbe:
             httpGet:
               path: /health
