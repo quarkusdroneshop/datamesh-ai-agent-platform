@@ -54,3 +54,18 @@ def test_fake_execution_claim_is_replaced():
     assert G._drop_fake_execution_claim({"thread_id": "t"}, ask) == ask
     done = [ToolMessage(content="{}", name="gpu_up", tool_call_id="1"), AIMessage(content="gpu_up(hours=8) を実行しました")]
     assert G._drop_fake_execution_claim({"thread_id": "t"}, done) == done
+
+
+def test_pseudo_tool_replies_are_stripped_from_history():
+    # 「gpu_status を実行します」とだけ書いた古い返信が履歴に残ると、小さいモデルがまねして、ツールを呼ばなくなる
+    from langchain_core.messages import AIMessage, HumanMessage
+    from agent.orchestrator import graph as G
+    h = [HumanMessage(content="GPUの状況は?"),
+         AIMessage(content="gpu_status を実行します。\n\n**GPU ステータス:** （ここに `gpu_status` の実行結果を挿入します。）"),
+         HumanMessage(content="運用上の問題は?"),
+         AIMessage(content="get_ops_status を実行します。**OpsStatus の結果に基づき、報告します。**"),
+         AIMessage(content="現在、問題はありません。" * 3),
+         AIMessage(content="", tool_calls=[{"name": "gpu_status", "args": {}, "id": "1"}])]
+    out = G._strip_pseudo_tool_replies(h)
+    assert [type(m).__name__ for m in out] == ["HumanMessage", "HumanMessage", "AIMessage", "AIMessage"]
+    assert all("を実行します" not in str(m.content) for m in out)

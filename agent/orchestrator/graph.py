@@ -601,6 +601,26 @@ def _invoke_tool_safely(tool_fn, name: str, args: dict) -> dict:
                          "ファイルの内容 (content) が長いときは、小さいファイルに分けて、1 つずつ書いてください。"}
 
 
+# 「xxx_yyy を実行します」とだけ書いて、ツールを呼ばなかった返信 (小さいモデルが出す)。
+# 履歴に 1 つ残ると、モデルが、その形式をまねして、以後ずっとツールを呼ばなくなる。
+_PSEUDO_CALL_RE = re.compile(
+    r"[a-z]+(?:_[a-z0-9]+)+\s*を実行します|ここに.{0,40}(?:挿入|入ります)|結果に基づき"
+    r"|[\"']tool_name[\"']\s*:|[\"']params[\"']\s*:\s*\{")   # ツール呼び出しの JSON を、文章として書いただけの返信
+
+
+def _strip_pseudo_tool_replies(messages: list) -> list:
+    """履歴から、ツールを呼ばずに「実行します」とだけ書いた短い返信を、取り除く (モデルへ渡す分だけ。保存済みの履歴は変えない)。"""
+    def fake(m) -> bool:
+        if not isinstance(m, AIMessage) or getattr(m, "tool_calls", None):
+            return False
+        t = m.content
+        return isinstance(t, str) and len(t) < 400 and bool(_PSEUDO_CALL_RE.search(t))
+    out = [m for m in messages if not fake(m)]
+    if len(out) != len(messages):
+        log.warning("pseudo_tool_replies_stripped", removed=len(messages) - len(out))
+    return out
+
+
 def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, input_messages: list) -> list:
     """ツールバインディングされたLLMで手動のReActループを回す
     (create_react_agentのネストしたグラフ実行は使わない。理由は _SUBAGENT_CONFIGS
@@ -610,6 +630,7 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
     status_q = _status_queue_var.get()
     llm_with_tools = _agent_llm(agent_name, enable_thinking, max_tokens).bind_tools(tools)
 
+    input_messages = _strip_pseudo_tool_replies(list(input_messages))
     messages = [SystemMessage(content=system_prompt)] + list(input_messages)
     new_messages: list = []
     latest_human_text = next(
