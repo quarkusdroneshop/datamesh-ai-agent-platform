@@ -73,3 +73,15 @@ def test_open_proposal_titles_retries(monkeypatch):
         return o
     monkeypatch.setattr(W.httpx, "get", fake_get)
     assert W.open_proposal_titles() == ["a"]
+
+
+def test_expiry_goes_to_the_acquired_machineset_not_the_first_with_same_model(monkeypatch):
+    """同じモデルを使う MachineSet が複数ある (g6e / p4d)。期限は、確保した MachineSet に付ける。"""
+    from agent.watcher import watcher as W
+    monkeypatch.setattr(W, "TARGETS", [("ms-g6e", "vllm-2a"), ("ms-p4d", "vllm-2a"), ("ms-other", "vllm-2b")])
+    monkeypatch.setattr(W, "MODEL_DEPLOY", "vllm-2a")
+    assert W._expiry_target("ms-p4d") == "ms-p4d"           # 自分が確保したもの
+
+    replicas = {"ms-g6e": 0, "ms-p4d": 1}
+    monkeypatch.setattr(W, "_k8s", lambda method, path, *a, **k: (True, {"spec": {"replicas": replicas[path.rsplit("/", 1)[1]]}}))
+    assert W._expiry_target("") == "ms-p4d"                  # 既に増えていた (台数 1 以上) もの

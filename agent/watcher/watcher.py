@@ -996,6 +996,22 @@ def _set_expiry(ms: str, hours: float) -> None:
     log(f"MachineSet {ms}: 停止の期限を {_iso(new)} に設定")
 
 
+def _expiry_target(owner: str | None) -> str:
+    """停止の期限を付ける MachineSet。node_up が確保した MachineSet (owner) を、そのまま使う。
+    同じモデル (同じ AZ) を使う MachineSet が複数ある (g6e / g6e24 / p4d) ので、モデル名で探すと、別の
+    (増えていない) MachineSet に期限が付いてしまい、実際に動いているノードが、自動で停止されない。
+    既に誰かが増やしていた (owner が空) ときは、台数が 1 以上のもの (同じモデルのもの) を選ぶ。"""
+    if owner:
+        return owner
+    for m, d in TARGETS:
+        if d != MODEL_DEPLOY:
+            continue
+        ok, cur = _k8s("GET", _MS_PATH.format(ms=m))
+        if ok and int(cur.get("spec", {}).get("replicas", 0) or 0) >= 1:
+            return m
+    return next((m for m, d in TARGETS if d == MODEL_DEPLOY), "")
+
+
 def ensure_main() -> int:
     """Qwen4 (GPU ノードとモデル) を起動して残す。Ready になるまで待つ。確保できなければ非 0 で終わる (理由はログと Job の失敗に出る)。"""
     hours = min(float(os.getenv("ENSURE_HOURS", "4")), float(os.getenv("ENSURE_MAX_HOURS", "12")))
@@ -1020,7 +1036,7 @@ def ensure_main() -> int:
         if owner:
             node_down(owner)
         return 1
-    ms = next((m for m, d in TARGETS if d == MODEL_DEPLOY), "")
+    ms = _expiry_target(owner)
     if ms:
         _set_expiry(ms, hours)
     log(f"Qwen4 の準備ができました: {MODEL_DEPLOY}")
