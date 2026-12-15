@@ -69,3 +69,11 @@ def test_pseudo_tool_replies_are_stripped_from_history():
     out = G._strip_pseudo_tool_replies(h)
     assert [type(m).__name__ for m in out] == ["HumanMessage", "HumanMessage", "AIMessage", "AIMessage"]
     assert all("を実行します" not in str(m.content) for m in out)
+
+
+def test_tool_status_detail_shows_path_but_not_content():
+    d = G._tool_status_detail("write_file", {"file_path": "/workspace/r/A.java", "content": "SECRET" * 100})
+    assert "/workspace/r/A.java" in d and "600 文字" in d and "SECRET" not in d
+    assert G._tool_status_detail("run_maven", {"goal": "test"}) == " (test)"
+    assert G._tool_status_detail("unknown_tool", {"a": 1}) == ""
+    assert G._tool_status_detail("write_file", None) == ""

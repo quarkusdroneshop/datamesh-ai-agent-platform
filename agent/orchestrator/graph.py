@@ -115,6 +115,38 @@ _status_queue_var = status_queue_var
 # ツール名 -> 検索中表示用の日本語ラベル (「意図を判定しています」だけでは
 # 何をしているか分からないという要望を受け、サブエージェント内のツール
 # 呼び出し単位でも status キューへ通知する)
+def _tool_status_detail(name: str, args) -> str:
+    """状況の通知 (ウィザードのログ) に添える、短い詳細。ファイルのパス、ブランチ名など。
+    ファイルの中身 (content)・本文 (body)・トークンなどは、長い・機密を含み得るので、出さない。"""
+    if not isinstance(args, dict):
+        return ""
+
+    def short(v, n=60) -> str:
+        t = " ".join(str(v).split())
+        return t if len(t) <= n else t[: n - 1] + "…"
+
+    try:
+        if name == "write_file" and args.get("file_path"):
+            size = len(str(args.get("content", "")))
+            return f" ({short(args['file_path'], 90)}、{size} 文字)"
+        keys = {
+            "read_file": "file_path", "git_read_file": "file_path", "list_directory": "dir_path",
+            "load_feature_spec": "spec_path", "check_spec_coverage": "spec_path",
+            "git_search_source": "pattern", "search_files": "pattern",
+            "git_create_branch": "branch_name", "git_push_branch": "branch",
+            "git_commit": "message", "github_create_pull_request": "title",
+            "run_maven": "goal", "git_clone_repo": "repo",
+        }
+        k = keys.get(name)
+        if k and args.get(k):
+            return f" ({short(args[k])})"
+        if name == "github_merge_initial_pull_request" and args.get("number"):
+            return f" (#{args['number']})"
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 _TOOL_STATUS_LABELS = {
     "search_data_assets":     "OpenMetadata でデータ資産を検索しています...",
     "get_recent_activity":    "OpenMetadata の最近の更新をクロールしています...",
@@ -814,6 +846,7 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
                     if status_q:
                         status_q.put(
                             _TOOL_STATUS_LABELS.get(tc["name"], f"{tc['name']} を実行しています...")
+                            + _tool_status_detail(tc["name"], tc.get("args"))
                         )
                     tool_args = _normalize_site_query(tc["name"], tc["args"], latest_human_text)
                     _dec = policy.authorize(tc["name"]) if policy.mode() != "off" else policy.Decision()
