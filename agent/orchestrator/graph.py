@@ -874,6 +874,10 @@ def intent_classifier_node(state: AgentState) -> dict:
             matched_pattern = "(pending_approval_continuation)"
         elif recent_write_tool_call:
             intent, matched_pattern = "schema_sync", "(pending_retry_continuation)"
+        elif (state.get("intent") == "workflow" and isinstance(text, str) and len(text.strip()) <= 30):
+            # 「状況は？」「どうなった？」のような短い続きの質問は、直前の担当 (workflow: GPU の確保など) に戻す。
+            # キーワードが無いと unknown になり、ツールを持たない検索担当が、ツールを呼ぶ文面だけを作文していた。
+            intent, matched_pattern = "workflow", "(followup_continuation)"
 
     log.info(
         "intent_classified", intent=intent, matched_pattern=matched_pattern,
@@ -1212,6 +1216,48 @@ def validation_agent_node(state: AgentState) -> dict:
     return _readonly_agent_node("validation", state)
 
 
+_WORKFLOW_WRITE_TOOLS = {"restart_deployment", "scale_deployment", "apply_manifest", "gpu_up", "gpu_extend", "gpu_down"}
+_APPROVAL_REPLY_RE = re.compile(r"承認|はい|ok|おk|お願い|進めて|実行|いいよ|了解|[0-9０-９]+(\.[0-9]+)?\s*時間", re.IGNORECASE)
+
+
+def _is_approval_reply(input_messages: list) -> bool:
+    """今回の人の発言が、直前の AI の確認 (「承認」を含む) への返信か。"""
+    if len(input_messages) < 2 or not isinstance(input_messages[-1], HumanMessage):
+        return False
+    # 直前に変更ツールが成功したあとの「了解」などは、承認の返信ではない (同じ操作を、もう一度実行しない)
+    if any(isinstance(m, ToolMessage) and m.name in _WORKFLOW_WRITE_TOOLS for m in input_messages[-4:-1]):
+        return False
+    prev = input_messages[-2]
+    prev_text = prev.content if isinstance(prev, AIMessage) else ""
+    reply = str(input_messages[-1].content)
+    return isinstance(prev_text, str) and "承認" in prev_text and len(reply) <= 80 and bool(_APPROVAL_REPLY_RE.search(reply))
+
+
+def _ensure_write_tool_called(agent_name: str, state: AgentState, input_messages: list, new_messages: list) -> list:
+    """承認の返信の後に、変更ツールが 1 つも呼ばれなかったときは、指示を足して 1 回だけやり直す。
+    それでも呼ばれなければ、実行したように見せず、実行されていないと返す (権限チェックは、通常のループの中で行われる)。"""
+    def _wrote(msgs):
+        return any(isinstance(m, ToolMessage) and m.name in _WORKFLOW_WRITE_TOOLS for m in msgs)
+
+    if _wrote(new_messages):
+        return new_messages
+    log.warning("approved_turn_without_write_tool", agent=agent_name, thread_id=state.get("thread_id"))
+    nudge = HumanMessage(content=(
+        "承認済みです。説明や、もう一度の確認は、いりません。直前に確認した操作を、いま、ツールを呼んで実行してください。"
+        "(例: GPU の確保なら gpu_up を、hours に数値を指定して呼ぶ。時間を決めていなければ、ユーザーが答えた時間を使う)"))
+    retry = _invoke_subagent_ensured(
+        agent_name, state.get("enable_thinking", False),
+        _clamp_tool_agent_max_tokens(state.get("max_tokens", 1024), agent_name),
+        list(input_messages) + list(new_messages) + [nudge],
+    )
+    if _wrote(retry):
+        return list(new_messages) + [nudge] + list(retry)
+    log.error("approved_turn_still_without_write_tool", agent=agent_name, thread_id=state.get("thread_id"))
+    return [AIMessage(content=(
+        "承認を受け取りましたが、実際のツール呼び出しが行われなかったため、操作は実行されていません。"
+        "お手数ですが、操作と数値 (例: 「GPU を 8 時間確保して」) を 1 つの文で、もう一度送ってください。"))]
+
+
 def _approval_agent_node(agent_name: str, state: AgentState) -> dict:
     """変更系ツールを持ち、承認 (Human-in-the-Loop) を要するサブエージェント (workflow / planning / coding) の共通ノード。
 
@@ -1225,8 +1271,11 @@ def _approval_agent_node(agent_name: str, state: AgentState) -> dict:
         _clamp_tool_agent_max_tokens(state.get("max_tokens", 1024), agent_name),
         input_messages,
     )
+    approved_turn = agent_name == "workflow" and _is_approval_reply(input_messages)
+    if approved_turn:
+        new_messages = _ensure_write_tool_called(agent_name, state, input_messages, new_messages)
     last_content = new_messages[-1].content
-    requires_approval = "承認" in last_content or "confirm" in last_content.lower()
+    requires_approval = ("承認" in last_content or "confirm" in last_content.lower()) and not approved_turn
     return {
         "messages": new_messages,
         "active_agent": agent_name,

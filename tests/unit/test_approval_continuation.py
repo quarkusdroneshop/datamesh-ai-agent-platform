@@ -30,3 +30,17 @@ def test_approval_returns_to_previous_agent():
 def test_approval_without_previous_intent_falls_back_to_schema_sync():
     assert _classify(None) == "schema_sync"
     assert _classify("unknown") == "schema_sync"
+
+
+def test_short_followup_after_workflow_stays_in_workflow():
+    st = {"messages": [HumanMessage(content="GPUの状況は？"), AIMessage(content="確保していません。"),
+                       HumanMessage(content="状況は？")], "thread_id": "t", "intent": "workflow"}
+    assert G.intent_classifier_node(st)["intent"] in ("workflow",)
+
+
+def test_is_approval_reply():
+    ai = AIMessage(content="承認をお願いします。")
+    assert G._is_approval_reply([HumanMessage(content="GPU確保"), ai, HumanMessage(content="承認する")])
+    assert G._is_approval_reply([HumanMessage(content="GPU確保"), ai, HumanMessage(content="8時間とする")])
+    assert not G._is_approval_reply([HumanMessage(content="x"), AIMessage(content="確保しました。"), HumanMessage(content="承認する")])
+    assert not G._is_approval_reply([HumanMessage(content="GPU確保"), ai, HumanMessage(content="関係のない、長い質問" * 20)])
