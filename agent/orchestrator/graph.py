@@ -1406,6 +1406,48 @@ def _drop_fake_execution_claim(state: AgentState, new_messages: list) -> list:
         "古い返信の形式に引きずられることがあるので、「＋ 新しい会話」から始めると確実です。"))]
 
 
+# GPU の状態を尋ねる質問は、LLM (小さなチャットモデル) に答えさせない。LLM は gpu_status を呼ばずに、
+# 起動中・課金中などの、作り話を返すことがあったため (2026-12-19)。gpu_status の結果を、そのまま返す。
+_GPU_WORD_RE = re.compile(r"gpu|gup|qwen4|g6e|p4d", re.IGNORECASE)
+# 操作の依頼 (確保して・止めて 等)。「起動してる?」のような状態の質問は、含めない。
+_GPU_ACTION_RE = re.compile(
+    r"(確保|起動|停止|解放|延長|増や|止め|落と|開始|終了|切っ)"
+    r"(して(?!る|い|ま[すせ]ん)|しろ|したい|してくれ|してほしい|してください|下さい|お願い|する(?!の)|します)")
+_GPU_STATUS_RE = re.compile(
+    r"状況|状態|取得できた|確保できた|確保されて|確保してる|確保済|確保中|空いて|どう|起動して(い)?る|動いて|"
+    r"使える|いつまで|期限|残り|ステータス|status|課金|稼働|起動中|止まって|止まってる")
+
+
+def _is_gpu_status_question(input_messages: list) -> bool:
+    """今回の人の発言が、GPU の状態を尋ねるだけの質問か (操作の依頼を含まない)。"""
+    if not input_messages or not isinstance(input_messages[-1], HumanMessage):
+        return False
+    text = str(input_messages[-1].content or "")
+    if len(text) > 120 or not _GPU_WORD_RE.search(text):
+        return False
+    if _GPU_ACTION_RE.search(text):
+        return False
+    return bool(_GPU_STATUS_RE.search(text))
+
+
+def _gpu_status_answer() -> str:
+    """gpu_status の結果を、決まった文面にする (LLM は通さない)。"""
+    from tools.gpu import gpu_status
+    try:
+        r = gpu_status.invoke({})
+    except Exception as e:  # noqa: BLE001
+        return f"GPU の状態を取得できませんでした: {e}"
+    if not r.get("success"):
+        return f"GPU の状態を取得できませんでした: {r.get('error')}"
+    lines = ["GPU の状態 (ツール `gpu_status` の結果):", f"- {r.get('message')}"]
+    for a in r.get("active") or []:
+        lines.append(f"  - {a.get('machineset')}: {a.get('instanceType')}、希望 {a.get('replicas')} 台 / 稼働 {a.get('ready')} 台、"
+                     f"所有者 {a.get('owner') or '-'}、自動停止の期限 {a.get('expiresAt') or '-'}")
+    llm = r.get("coding_llm") or {}
+    lines.append(f"- Qwen4 (Coding Agent の LLM): {llm.get('message') or llm.get('state') or '不明'}")
+    return "\n".join(lines)
+
+
 def _approval_agent_node(agent_name: str, state: AgentState) -> dict:
     """変更系ツールを持ち、承認 (Human-in-the-Loop) を要するサブエージェント (workflow / planning / coding) の共通ノード。
 
@@ -1413,6 +1455,17 @@ def _approval_agent_node(agent_name: str, state: AgentState) -> dict:
     (registration / schema と同じ方式)。承認後は同じノードに戻って実行する。"""
     log.info(f"{agent_name}_agent_invoked", thread_id=state.get("thread_id"))
     input_messages = _recent_messages(state)
+    if agent_name == "workflow" and _is_gpu_status_question(input_messages):
+        log.info("gpu_status_answered_directly", thread_id=state.get("thread_id"))
+        answer = _gpu_status_answer()
+        return {
+            "messages": [AIMessage(content=answer)],
+            "active_agent": agent_name,
+            "requires_approval": False,
+            "approval_action": "",
+            "agent_output": {"messages": [answer]},
+            "token_usage": 0,
+        }
     new_messages = _invoke_subagent_ensured(
         agent_name,
         state.get("enable_thinking", False),
