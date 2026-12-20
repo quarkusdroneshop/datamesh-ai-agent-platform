@@ -390,13 +390,15 @@ def _artifact_candidates(topic: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _lookup_schema(topic: str) -> dict[str, Any] | None:
-    """トピックのスキーマをレジストリから探す (読み取り専用)。見つからなければ None。"""
+def _lookup_schema_detail(topic: str) -> tuple[dict[str, Any] | None, str]:
+    """トピックのスキーマをレジストリから探す (読み取り専用)。(結果, 取得できなかった理由) を返す。"""
     m = _SITE_PREFIX.match(topic)
     site, name = (m.group(1), m.group(2)) if m else ("", topic)
+    env = f"{site.upper()}_APICURIO_REGISTRY_URL" if site else "APICURIO_REGISTRY_URL"
     base = _registry_base(site)
     if not base:
-        return None
+        return None, f"環境変数 {env} が未設定のため、レジストリに接続できません"
+    errors: list[str] = []
     for art in _artifact_candidates(name):
         if not re.fullmatch(r"[A-Za-z0-9._\-]{1,128}", art):
             continue
@@ -407,10 +409,67 @@ def _lookup_schema(topic: str) -> dict[str, Any] | None:
             kind = str(meta.json().get("type", "")).upper()
             body = httpx.get(f"{base}/apis/registry/v2/groups/default/artifacts/{art}", timeout=10, follow_redirects=False)
             text = body.text if body.status_code == 200 else ""
-            return {"artifact_id": art, "type": kind, "schema": text[:_SCHEMA_MAX_CHARS], "truncated": len(text) > _SCHEMA_MAX_CHARS}
+            return {"artifact_id": art, "type": kind, "schema": text[:_SCHEMA_MAX_CHARS], "truncated": len(text) > _SCHEMA_MAX_CHARS,
+                    "_full": text}, ""
         except Exception as e:  # noqa: BLE001
+            errors.append(f"{type(e).__name__}")
             log.warning("lookup_schema.failed", topic=topic, artifact=art, error=str(e))
-    return None
+    if errors:
+        return None, f"レジストリ ({env}) に接続できません ({errors[0]})。ネットワークの許可と URL を確認してください"
+    return None, f"レジストリ ({env}) に、このトピックのスキーマが登録されていません"
+
+
+def _lookup_schema(topic: str) -> dict[str, Any] | None:
+    return _lookup_schema_detail(topic)[0]
+
+
+def avro_field_names(schema_text: str) -> set[str]:
+    """Avro スキーマ (JSON 文字列) に出てくる、すべてのフィールド名 (入れ子を含む)。"""
+    names: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, list):
+            for x in node:
+                walk(x)
+        elif isinstance(node, dict):
+            for f in node.get("fields", []) or []:
+                if isinstance(f, dict) and "name" in f:
+                    names.add(f["name"])
+                    walk(f.get("type"))
+            for k in ("type", "items", "values"):
+                if isinstance(node.get(k), (dict, list)):
+                    walk(node[k])
+
+    try:
+        walk(json.loads(schema_text))
+    except ValueError:
+        return set()
+    return names
+
+
+_FIELD_LITERAL = (re.compile(r'\.get\(\s*"([A-Za-z_]\w*)"\s*\)'),
+                  re.compile(r'\w*[Ff]ield\(\s*\w+\s*,\s*"([A-Za-z_]\w*)"\s*\)'))
+
+
+def analyze_avro_field_usage(sources: dict[str, str], fields: set[str], topic: str) -> list[dict[str, str]]:
+    """Avro を読むコードが、スキーマに無いフィールド名を、文字列で参照していないかを検査する。
+
+    過去事例: reward が、スキーマに無い order_id / member_id / line_items を読み、全件、失敗した (実際は orderId)。
+    GenericRecord / org.apache.avro を使うソースだけが対象。
+    """
+    findings: list[dict[str, str]] = []
+    if not fields:
+        return findings
+    for path, src in sorted(sources.items()):
+        if "GenericRecord" not in src and "org.apache.avro" not in src:
+            continue
+        used = {m for rx in _FIELD_LITERAL for m in rx.findall(src)}
+        for name in sorted(used - fields):
+            findings.append(_finding(
+                "high", "avro-field-not-in-schema", f"{path.rsplit('/', 1)[-1]} ({topic})",
+                f'フィールド "{name}" は、スキーマに存在しません。実行時に AvroRuntimeException か null になり、全件、失敗します',
+                f"スキーマのフィールド名 ({', '.join(sorted(fields))}) だけを使う。必要な値 (会員 ID・金額など) が、スキーマに無いなら、実装せず、質問として返す"))
+    return findings
 
 
 @tool
@@ -430,8 +489,21 @@ def fetch_input_schemas(properties_path: str) -> dict[str, Any]:
         out = {}
         for ch, cfg in sorted(chans.items()):
             topic = cfg.get("topic", "")
-            if topic:
-                out[topic] = {"channel": ch, "deserializer": cfg.get("value.deserializer", ""), "registry": _lookup_schema(topic)}
+            if not topic:
+                continue
+            found, reason = _lookup_schema_detail(topic)
+            if found:
+                found = {k: v for k, v in found.items() if k != "_full"}
+                out[topic] = {"channel": ch, "deserializer": cfg.get("value.deserializer", ""), "schema_found": True,
+                              "fields": sorted(avro_field_names(found["schema"])) if found["type"] == "AVRO" else [], "registry": found}
+            else:
+                out[topic] = {"channel": ch, "deserializer": cfg.get("value.deserializer", ""), "schema_found": False,
+                              "reason": reason, "registry": None,
+                              "instruction": "スキーマを取得できていません。フィールド名を推測して実装してはいけません。取得できない理由を、質問として返して止まる"}
+        missing = [t for t, v in out.items() if not v["schema_found"]]
+        if missing:
+            return {"success": False, "error": "スキーマを取得できないトピックがあります: " + ", ".join(missing)
+                    + "。推測で実装せず、この内容を質問として返して止まる", "topics": out}
         return {"success": True, "topics": out}
     except Exception as e:  # noqa: BLE001
         log.error("fetch_input_schemas.failed", path=properties_path, error=str(e))
@@ -460,13 +532,26 @@ def check_input_topic_format(properties_path: str, src_dir: str = "src/main/java
                 if f.stat().st_size <= _MAX_FILE_SIZE_BYTES:
                     sources[str(f)] = f.read_text(encoding="utf-8", errors="ignore")
         chans = parse_incoming_channels(text)
-        registry_types = {}
+        registry_types: dict[str, str | None] = {}
+        fields_by_topic: dict[str, set[str]] = {}
+        reasons: dict[str, str] = {}
         for cfg in chans.values():
             t = cfg.get("topic", "")
             if t and t not in registry_types:
-                found = _lookup_schema(t)
+                found, reason = _lookup_schema_detail(t)
                 registry_types[t] = found["type"] if found else None
-        findings = _sorted(analyze_input_formats(text, sources, registry_types))
+                if found and found["type"] == "AVRO":
+                    fields_by_topic[t] = avro_field_names(found["_full"])
+                if not found:
+                    reasons[t] = reason
+        findings = analyze_input_formats(text, sources, registry_types)
+        for t, why in reasons.items():
+            if "dataproduct-" in t:
+                findings.append(_finding("high", "input-schema-unavailable", t, f"スキーマを取得できません: {why}",
+                                         "推測で実装せず、取得できない理由を質問として返して止まる"))
+        for t, fl in fields_by_topic.items():
+            findings.extend(analyze_avro_field_usage(sources, fl, t))
+        findings = _sorted(findings)
         return {"success": True, "verdict": _verdict(findings), "registry_types": registry_types, "findings": findings}
     except Exception as e:  # noqa: BLE001
         log.error("check_input_topic_format.failed", path=properties_path, error=str(e))

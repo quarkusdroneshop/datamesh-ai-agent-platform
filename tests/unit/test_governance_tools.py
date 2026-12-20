@@ -219,3 +219,76 @@ def test_unknown_deserializer_on_avro_topic_is_medium():
 def test_artifact_candidates_cover_dataproduct_subject():
     assert G._artifact_candidates("dataproduct-assembly-order-work")[:2] == [
         "dataproduct-assembly-order-work-value", "assembly-order-work-value"]
+
+
+# ─── Avro のフィールド名の検査 / スキーマ取得の失敗 ───────────────────────────────
+
+_SCHEMA = ('{"type":"record","name":"W","fields":[{"name":"itemId","type":"string"},{"name":"orderId","type":"string"},'
+           '{"name":"workStatus","type":{"type":"enum","name":"S","symbols":["A"]}},'
+           '{"name":"lines","type":{"type":"array","items":{"type":"record","name":"L","fields":[{"name":"price","type":"long"}]}}}]}')
+
+_BAD_SRC = {"/w/KafkaService.java": 'import org.apache.avro.generic.GenericRecord;\n'
+            'String a = getStringField(record, "order_id");\nObject b = record.get("line_items");\nObject c = record.get("orderId");'}
+
+
+def test_avro_field_names_include_nested():
+    assert G.avro_field_names(_SCHEMA) == {"itemId", "orderId", "workStatus", "lines", "price"}
+    assert G.avro_field_names("not json") == set()
+
+
+def test_field_not_in_schema_is_high():
+    # 過去事例: reward が、スキーマに無い order_id / line_items を読み、全件、失敗した
+    f = G.analyze_avro_field_usage(_BAD_SRC, G.avro_field_names(_SCHEMA), "dataproduct-x")
+    assert sorted(x["detail"].split('"')[1] for x in f) == ["line_items", "order_id"]
+    assert all(x["rule"] == "avro-field-not-in-schema" and x["severity"] == "high" for x in f)
+
+
+def test_fields_in_schema_pass_and_non_avro_sources_are_skipped():
+    ok = {"/w/K.java": 'import org.apache.avro.generic.GenericRecord;\nrecord.get("orderId"); record.get("price");'}
+    assert G.analyze_avro_field_usage(ok, G.avro_field_names(_SCHEMA), "t") == []
+    other = {"/w/M.java": 'Map<String,String> m; m.get("anything");'}
+    assert G.analyze_avro_field_usage(other, G.avro_field_names(_SCHEMA), "t") == []
+    assert G.analyze_avro_field_usage(_BAD_SRC, set(), "t") == []   # スキーマが無いときは、別の規則 (取得失敗) で扱う
+
+
+def test_lookup_reports_missing_registry_env(monkeypatch):
+    monkeypatch.delenv("APICURIO_REGISTRY_URL", raising=False)
+    found, reason = G._lookup_schema_detail("dataproduct-x")
+    assert found is None and "APICURIO_REGISTRY_URL" in reason and "未設定" in reason
+
+
+def test_lookup_reports_connection_failure(monkeypatch):
+    monkeypatch.setenv("APICURIO_REGISTRY_URL", "http://reg:8080")
+
+    def boom(*a, **k):
+        raise TimeoutError("t")
+    monkeypatch.setattr(G.httpx, "get", boom)
+    found, reason = G._lookup_schema_detail("dataproduct-x")
+    assert found is None and "接続できません" in reason
+
+
+def test_fetch_input_schemas_fails_loudly_when_schema_missing(monkeypatch, tmp_path):
+    props = tmp_path / "application.properties"
+    props.write_text("mp.messaging.incoming.orders-in.topic=dataproduct-x\n"
+                     "mp.messaging.incoming.orders-in.value.deserializer=io.x.D\n", encoding="utf-8")
+    monkeypatch.setattr(G, "_resolve_safe", lambda p: (True, tmp_path / "application.properties"))
+    monkeypatch.delenv("APICURIO_REGISTRY_URL", raising=False)
+    r = G.fetch_input_schemas.invoke({"properties_path": str(props)})
+    assert r["success"] is False and "推測で実装せず" in r["error"]
+    assert r["topics"]["dataproduct-x"]["schema_found"] is False and "reason" in r["topics"]["dataproduct-x"]
+
+
+def test_check_input_topic_format_flags_unavailable_schema_and_bad_fields(monkeypatch, tmp_path):
+    (tmp_path / "src/main/java").mkdir(parents=True)
+    (tmp_path / "src/main/java/KafkaService.java").write_text(_BAD_SRC["/w/KafkaService.java"], encoding="utf-8")
+    props = tmp_path / "application.properties"
+    props.write_text("mp.messaging.incoming.orders-in.topic=dataproduct-x\n"
+                     "mp.messaging.incoming.orders-in.value.deserializer=io.apicurio.registry.serde.avro.AvroKafkaDeserializer\n"
+                     "mp.messaging.incoming.orders-in.apicurio.registry.url=http://r\n", encoding="utf-8")
+    monkeypatch.setattr(G, "_resolve_safe", lambda p: (True, __import__("pathlib").Path(p)))
+    monkeypatch.setattr(G, "_lookup_schema_detail", lambda t: (None, "未登録"))
+    r = G.check_input_topic_format.invoke({"properties_path": str(props), "src_dir": str(tmp_path / "src/main/java")})
+    assert [x["rule"] for x in r["findings"]] == ["input-schema-unavailable"]
+    monkeypatch.setattr(G, "_lookup_schema_detail", lambda t: ({"type": "AVRO", "_full": _SCHEMA}, ""))
+    r = G.check_input_topic_format.invoke({"properties_path": str(props), "src_dir": str(tmp_path / "src/main/java")})
+    assert {x["rule"] for x in r["findings"]} == {"avro-field-not-in-schema"} and r["verdict"] == "FAIL"

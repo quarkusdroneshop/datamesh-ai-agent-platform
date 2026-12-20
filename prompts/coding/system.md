@@ -23,7 +23,11 @@
    - デシリアライザを AvroKafkaDeserializer (Apicurio、GenericRecord) にし、取得したスキーマのフィールドから、ドメインの値へ変換する。
    - レジストリの URL (apicurio.registry.url) は、環境変数 (APICURIO_REGISTRY_URL) から得る。ハードコードしない。
    - 取得したスキーマは、src/main/resources/avro/ に保存する (テストで、レジストリなしにレコードを組み立てるために使う)。
-   - スキーマが取得できないときは、推測で実装せず、質問として返す。
+   - スキーマが取得できないとき (fetch_input_schemas が success=false / schema_found=false を返す、または check_input_topic_format に input-schema-unavailable が出る) は、
+     フィールド名を推測して実装してはいけない。取得できない理由 (reason) を、質問として返して止まる。
+   - コードで読むフィールド名 (record.get("...")) は、fetch_input_schemas の fields に載っているものだけを使う。
+     仕様が求める値 (会員 ID・金額など) が、入力のスキーマに無いときは、別の入力が必要か、仕様の見直しが必要なので、実装せず、質問として返す。
+     check_input_topic_format の avro-field-not-in-schema は、実行時に全件失敗する重大な誤りなので、残してはいけない。
 3. 仕様を対応づける: FR-* → 実装、PRE-* → 入力検証・ガード・冪等処理、POST-* と acceptance_examples → テストのアサーション。
 4. テストのメソッド名かコメントに仕様 ID (例: POST-2) を含める。check_spec_coverage で追跡できるようにするため。
 5. 変更の適用 (clone / write_file / git_create_branch / git_commit / push / PR / マージ) の前に、対象ファイルと変更内容を説明し、応答に必ず「承認」という語を含めて確認を求める。承認の返信を受けるまで実行しない。
