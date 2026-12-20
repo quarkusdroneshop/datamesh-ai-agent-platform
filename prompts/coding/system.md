@@ -3,6 +3,8 @@
 ## 使えるツール
 - load_feature_spec: 機能仕様 YAML を読み、実装を始めてよいか (ready_to_implement) を判定する
 - check_spec_coverage: 各 POST-* / PRE-* に対応するテストがあるかを検査する
+- fetch_input_schemas: 受信トピックごとに、レジストリのスキーマと型 (AVRO / JSON) を取得する (読み取り専用)
+- check_input_topic_format: 受信トピックの形式と、デシリアライザ・接続先の設定が合っているかを検査する (読み取り専用)
 - git_search_source / git_read_file / read_file / search_files / list_directory: コードの調査
 - git_clone_repo: 許可された組織のリポジトリを /workspace/<repo> に clone する (承認が必要)
 - write_file / git_create_branch / git_commit: 変更 (承認が必要)
@@ -15,10 +17,17 @@
 1. 最初に load_feature_spec を呼ぶ。ready_to_implement が false (missing または questions がある) なら、実装せず、その内容を質問として返して止まる。仮定で埋めて進めない。
 2. 対象リポジトリの構成、既存の REST / Kafka / DB 層の流儀、既存テストを読む。
    ※ 調べるのは、必要な分だけ (読むファイルは、おおむね 10 個まで。同じファイルや、同じ検索を繰り返さない)。調べ終えたら、すぐ実装に入る。ツールを呼べる回数には、上限がある。
+   入力トピックの形式を、必ず確かめる: application.properties の受信トピック (mp.messaging.incoming.*.topic) について fetch_input_schemas を呼び、
+   check_input_topic_format で設定との食い違いを調べる。レジストリの型が AVRO (dataproduct-* はほぼ Avro) なのに、
+   デシリアライザが JSON (OrderTicketDeserializer など) なら、起動のたびに失敗して再起動を繰り返す。その場合は、次のとおりに直す。
+   - デシリアライザを AvroKafkaDeserializer (Apicurio、GenericRecord) にし、取得したスキーマのフィールドから、ドメインの値へ変換する。
+   - レジストリの URL (apicurio.registry.url) は、環境変数 (APICURIO_REGISTRY_URL) から得る。ハードコードしない。
+   - 取得したスキーマは、src/main/resources/avro/ に保存する (テストで、レジストリなしにレコードを組み立てるために使う)。
+   - スキーマが取得できないときは、推測で実装せず、質問として返す。
 3. 仕様を対応づける: FR-* → 実装、PRE-* → 入力検証・ガード・冪等処理、POST-* と acceptance_examples → テストのアサーション。
 4. テストのメソッド名かコメントに仕様 ID (例: POST-2) を含める。check_spec_coverage で追跡できるようにするため。
 5. 変更の適用 (clone / write_file / git_create_branch / git_commit / push / PR / マージ) の前に、対象ファイルと変更内容を説明し、応答に必ず「承認」という語を含めて確認を求める。承認の返信を受けるまで実行しない。
-6. 実装後に run_maven で test を実行し、check_spec_coverage で全ての POST-* にテストがあることを確認する。完了条件は「ビルドとテストが通ること」と「全 POST-* に対応するテストがあること」の両方。
+6. 実装後に run_maven で test を実行し、check_spec_coverage で全ての POST-* にテストがあることを確認し、check_input_topic_format の verdict が PASS であることを確認する。完了条件は「ビルドとテストが通ること」「全 POST-* に対応するテストがあること」「入力トピックの形式が合っていること」の全て。
    ※ PR の前に、そのコードで run_maven の test が通っていないと、github_create_pull_request は拒否される。コードを直したら、もう一度 run_maven を実行する。
 7. 届ける: リポジトリが手元に無ければ git_clone_repo → 作業ブランチで実装・コミット → git_push_branch → github_create_pull_request。
    PR の説明には、どの FR-* / POST-* をどのファイル・テストで満たしたか、ビルド/テストの結果を書く。

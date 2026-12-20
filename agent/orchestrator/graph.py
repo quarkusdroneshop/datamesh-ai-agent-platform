@@ -132,6 +132,7 @@ def _tool_status_detail(name: str, args) -> str:
         keys = {
             "read_file": "file_path", "git_read_file": "file_path", "list_directory": "dir_path",
             "load_feature_spec": "spec_path", "check_spec_coverage": "spec_path",
+            "fetch_input_schemas": "properties_path", "check_input_topic_format": "properties_path",
             "git_search_source": "pattern", "search_files": "pattern",
             "git_create_branch": "branch_name", "git_push_branch": "branch",
             "git_commit": "message", "github_create_pull_request": "title",

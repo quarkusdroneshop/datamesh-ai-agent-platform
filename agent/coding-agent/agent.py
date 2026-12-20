@@ -26,13 +26,15 @@ from tools.git.delivery_tools import (
     github_merge_initial_pull_request,
 )
 from tools.git.git_tools import git_commit, git_create_branch, git_read_file, git_search_source
-from tools.governance import check_spec_coverage
+from tools.governance import check_input_topic_format, check_spec_coverage, fetch_input_schemas
 
 SYSTEM_PROMPT = (Path(__file__).parent.parent.parent / "prompts/coding/system.md").read_text()
 
 _READ_TOOLS = [
     load_feature_spec,
     check_spec_coverage,
+    fetch_input_schemas,
+    check_input_topic_format,
     git_search_source,
     git_read_file,
     read_file,

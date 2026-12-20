@@ -141,3 +141,81 @@ def test_id_prefix_is_not_confused():
 def test_sorted_by_severity():
     fs = [G._finding("low", "a", "t", "d", "f"), G._finding("high", "b", "t", "d", "f")]
     assert [x["severity"] for x in G._sorted(fs)] == ["high", "low"]
+
+
+# ─── 入力トピックの形式 (Avro / JSON) ─────────────────────────────────────────
+
+_JSON_SRC = {"/w/src/main/java/io/x/infrastructure/OrderTicketDeserializer.java":
+             "import tools.jackson.databind.json.JsonMapper;\npublic class OrderTicketDeserializer {}"}
+_AVRO_SRC = {"/w/src/main/java/io/x/infrastructure/WorkDeserializer.java":
+             "import io.apicurio.registry.serde.avro.AvroKafkaDeserializer;\nimport org.apache.avro.generic.GenericRecord;\npublic class WorkDeserializer {}"}
+
+
+def _props(topic, deser, registry=None, extra=""):
+    lines = [f"mp.messaging.incoming.orders-in.topic={topic}",
+             f"mp.messaging.incoming.orders-in.value.deserializer={deser}"]
+    if registry:
+        lines.append(f"mp.messaging.incoming.orders-in.apicurio.registry.url={registry}")
+    return "\n".join(lines) + "\n" + extra
+
+
+def test_parse_incoming_prefers_prod_and_skips_dev():
+    text = ("%dev.mp.messaging.incoming.a.topic=dev-topic\n"
+            "%prod.mp.messaging.incoming.a.topic=${T:prod-topic}\n"
+            "mp.messaging.incoming.a.value.deserializer=io.x.D\n")
+    assert G.parse_incoming_channels(text) == {"a": {"topic": "prod-topic", "value.deserializer": "io.x.D"}}
+
+
+def test_avro_topic_read_as_json_is_high():
+    # 過去事例: dataproduct-assembly-order-work (Avro) を OrderTicketDeserializer (JSON) で読んで再起動ループ
+    f = G.analyze_input_formats(_props("dataproduct-assembly-order-work", "io.x.infrastructure.OrderTicketDeserializer"),
+                                _JSON_SRC, {"dataproduct-assembly-order-work": "AVRO"})
+    assert [x["rule"] for x in f] == ["input-avro-read-as-json"] and f[0]["severity"] == "high"
+
+
+def test_dataproduct_topic_unregistered_is_treated_as_avro():
+    f = G.analyze_input_formats(_props("dataproduct-x", "io.x.infrastructure.OrderTicketDeserializer"),
+                                _JSON_SRC, {"dataproduct-x": None})
+    assert [x["rule"] for x in f] == ["input-avro-read-as-json"]
+    assert "未確認" in f[0]["detail"]
+
+
+def test_avro_deserializer_with_registry_url_passes():
+    f = G.analyze_input_formats(_props("dataproduct-x", "io.x.infrastructure.WorkDeserializer", "${R}/apis/registry/v2"),
+                                _AVRO_SRC, {"dataproduct-x": "AVRO"})
+    assert f == []
+
+
+def test_avro_without_registry_url_is_high():
+    f = G.analyze_input_formats(_props("dataproduct-x", "io.x.infrastructure.WorkDeserializer"),
+                                _AVRO_SRC, {"dataproduct-x": "AVRO"})
+    assert [x["rule"] for x in f] == ["input-avro-no-registry-url"]
+
+
+def test_global_registry_url_is_accepted():
+    f = G.analyze_input_formats(_props("dataproduct-x", "io.x.infrastructure.WorkDeserializer",
+                                       extra="kafka.apicurio.registry.url=http://r\n"),
+                                _AVRO_SRC, {"dataproduct-x": "AVRO"})
+    assert f == []
+
+
+def test_json_topic_with_json_deserializer_passes():
+    f = G.analyze_input_formats(_props("orders-in", "io.x.infrastructure.OrderTicketDeserializer"),
+                                _JSON_SRC, {"orders-in": None})
+    assert f == []
+
+
+def test_json_registered_topic_read_as_avro_is_high():
+    f = G.analyze_input_formats(_props("orders-in", "io.x.infrastructure.WorkDeserializer", "http://r"),
+                                _AVRO_SRC, {"orders-in": "JSON"})
+    assert [x["rule"] for x in f] == ["input-json-read-as-avro"]
+
+
+def test_unknown_deserializer_on_avro_topic_is_medium():
+    f = G.analyze_input_formats(_props("dataproduct-x", "io.x.Missing"), {}, {"dataproduct-x": "AVRO"})
+    assert [x["rule"] for x in f] == ["input-avro-deserializer-unknown"] and f[0]["severity"] == "medium"
+
+
+def test_artifact_candidates_cover_dataproduct_subject():
+    assert G._artifact_candidates("dataproduct-assembly-order-work")[:2] == [
+        "dataproduct-assembly-order-work-value", "assembly-order-work-value"]

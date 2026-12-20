@@ -12,9 +12,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import Any
 
+import httpx
 import structlog
 import yaml
 from langchain_core.tools import tool
@@ -275,4 +277,197 @@ def check_spec_coverage(spec_path: str, test_dir: str) -> dict[str, Any]:
                 "verdict": _verdict(findings), "findings": findings}
     except Exception as e:  # noqa: BLE001
         log.error("check_spec_coverage.failed", spec=spec_path, error=str(e))
+        return {"success": False, "error": str(e)}
+
+
+# ─── 4. 入力トピックの形式 (Avro / JSON) と、デシリアライザの食い違い ─────────────────
+
+_IN_PROP = re.compile(r"^(?:%prod\.)?mp\.messaging\.incoming\.([\w\-]+)\.(topic|value\.deserializer|apicurio\.registry\.url)\s*=\s*(.*?)\s*$")
+_AVRO_HINT = re.compile(r"AvroKafkaDeserializer|GenericRecord|org\.apache\.avro|SpecificRecord")
+_JSON_HINT = re.compile(r"ObjectMapper|JsonMapper|JsonbBuilder|Jsonb\b")
+_SITE_PREFIX = re.compile(r"^shop-(asite|bsite|csite)\.(.+)$")
+_SCHEMA_MAX_CHARS = 6000
+
+
+def _prop_value(raw: str) -> str:
+    """${NAME:既定値} は既定値を返す。${NAME} だけなら空 (値が決まらない)。"""
+    m = re.fullmatch(r"\$\{[^:}]+(?::(.*))?\}", raw.strip())
+    return (m.group(1) or "") if m else raw.strip()
+
+
+def parse_incoming_channels(properties: str) -> dict[str, dict[str, str]]:
+    """application.properties から、受信チャンネルごとの topic / deserializer / registry URL を取り出す。
+
+    %dev / %test などのプロファイル行は無視する。%prod の行は、無印の行より優先する。
+    """
+    chans: dict[str, dict[str, str]] = {}
+    prod: dict[tuple[str, str], str] = {}
+    plain: dict[tuple[str, str], str] = {}
+    for line in properties.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = _IN_PROP.match(line)
+        if not m:
+            continue
+        (prod if line.startswith("%prod.") else plain)[(m.group(1), m.group(2))] = m.group(3)
+    for key in {*plain, *prod}:
+        ch, prop = key
+        chans.setdefault(ch, {})[prop] = _prop_value(prod.get(key, plain.get(key, "")))
+    return chans
+
+
+def classify_deserializer(class_name: str, sources: dict[str, str]) -> str:
+    """デシリアライザの形式を判定する: "avro" / "json" / "unknown"。"""
+    if not class_name:
+        return "unknown"
+    if _AVRO_HINT.search(class_name) or "Avro" in class_name:
+        return "avro"
+    simple = class_name.rsplit(".", 1)[-1]
+    for path, src in sources.items():
+        if path.endswith(f"/{simple}.java"):
+            if _AVRO_HINT.search(src):
+                return "avro"
+            if _JSON_HINT.search(src):
+                return "json"
+    if "StringDeserializer" in class_name or "Json" in class_name:
+        return "json"
+    return "unknown"
+
+
+def analyze_input_formats(
+    properties: str,
+    sources: dict[str, str],
+    registry_types: dict[str, str | None],
+) -> list[dict[str, str]]:
+    """入力トピックの形式 (レジストリの型) と、デシリアライザ・接続先の食い違いを検査する。
+
+    過去事例: dataproduct-assembly-order-work (Avro) を、JSON 用の OrderTicketDeserializer で読み、
+    起動のたびにデシリアライズ失敗で落ちて、再起動を繰り返した (reward)。
+    registry_types: {トピック名: "AVRO" / "JSON" / ... / None (未登録・取得不可)}。
+    """
+    findings: list[dict[str, str]] = []
+    for ch, cfg in sorted(parse_incoming_channels(properties).items()):
+        topic = cfg.get("topic", "")
+        if not topic:
+            continue
+        kind = classify_deserializer(cfg.get("value.deserializer", ""), sources)
+        reg = (registry_types.get(topic) or "").upper()
+        looks_avro = reg == "AVRO" or (not reg and "dataproduct-" in topic)
+        target = f"{ch} ({topic})"
+        if looks_avro and kind == "json":
+            origin = "レジストリの型が AVRO" if reg == "AVRO" else "データプロダクトのトピック (Avro のはず。レジストリで未確認)"
+            findings.append(_finding(
+                "high", "input-avro-read-as-json", target,
+                f"{origin} ですが、デシリアライザ {cfg.get('value.deserializer', '')} は JSON として読みます。起動のたびにデシリアライズに失敗します",
+                "AvroKafkaDeserializer (Apicurio) で GenericRecord として読み、ドメインの値へ変換するデシリアライザに替える。スキーマは fetch_input_schemas で得る"))
+        elif looks_avro and kind == "avro" and not cfg.get("apicurio.registry.url") and "apicurio.registry.url" not in properties:
+            findings.append(_finding(
+                "high", "input-avro-no-registry-url", target,
+                "Avro で読むのに、レジストリの URL (apicurio.registry.url) の設定がありません",
+                f"mp.messaging.incoming.{ch}.apicurio.registry.url=${{APICURIO_REGISTRY_URL:...}}/apis/registry/v2 を追加する (値は環境変数から。ハードコードしない)"))
+        elif looks_avro and kind == "unknown":
+            findings.append(_finding(
+                "medium", "input-avro-deserializer-unknown", target,
+                "トピックは Avro のはずですが、デシリアライザの形式を判定できません",
+                "デシリアライザが AvroKafkaDeserializer (Apicurio) を使っているか確認する"))
+        elif reg in {"JSON", "PROTOBUF"} and kind == "avro":
+            findings.append(_finding(
+                "high", "input-json-read-as-avro", target,
+                f"レジストリの型が {reg} ですが、デシリアライザ {cfg.get('value.deserializer', '')} は Avro として読みます",
+                "トピックの形式に合うデシリアライザに替える"))
+    return findings
+
+
+def _registry_base(site: str) -> str:
+    env = f"{site.upper()}_APICURIO_REGISTRY_URL" if site else "APICURIO_REGISTRY_URL"
+    return os.getenv(env, "").strip().rstrip("/")
+
+
+def _artifact_candidates(topic: str) -> list[str]:
+    bare = topic[len("dataproduct-"):] if topic.startswith("dataproduct-") else topic
+    out = [f"{topic}-value", f"{bare}-value", topic, bare]
+    return list(dict.fromkeys(out))
+
+
+def _lookup_schema(topic: str) -> dict[str, Any] | None:
+    """トピックのスキーマをレジストリから探す (読み取り専用)。見つからなければ None。"""
+    m = _SITE_PREFIX.match(topic)
+    site, name = (m.group(1), m.group(2)) if m else ("", topic)
+    base = _registry_base(site)
+    if not base:
+        return None
+    for art in _artifact_candidates(name):
+        if not re.fullmatch(r"[A-Za-z0-9._\-]{1,128}", art):
+            continue
+        try:
+            meta = httpx.get(f"{base}/apis/registry/v2/groups/default/artifacts/{art}/meta", timeout=10, follow_redirects=False)
+            if meta.status_code != 200:
+                continue
+            kind = str(meta.json().get("type", "")).upper()
+            body = httpx.get(f"{base}/apis/registry/v2/groups/default/artifacts/{art}", timeout=10, follow_redirects=False)
+            text = body.text if body.status_code == 200 else ""
+            return {"artifact_id": art, "type": kind, "schema": text[:_SCHEMA_MAX_CHARS], "truncated": len(text) > _SCHEMA_MAX_CHARS}
+        except Exception as e:  # noqa: BLE001
+            log.warning("lookup_schema.failed", topic=topic, artifact=art, error=str(e))
+    return None
+
+
+@tool
+def fetch_input_schemas(properties_path: str) -> dict[str, Any]:
+    """application.properties の受信トピックごとに、レジストリのスキーマと型 (AVRO / JSON) を取得する (読み取り専用)。
+
+    入力が Avro のとき、デシリアライザとドメインの値への変換は、ここで得たスキーマに合わせて実装する。
+
+    Args:
+        properties_path: 対象リポジトリの src/main/resources/application.properties のパス
+    """
+    try:
+        ok, pp = _resolve_safe(properties_path)
+        if not ok or not pp.is_file():
+            return {"success": False, "error": "許可されていないパス、またはファイルが見つかりません"}
+        chans = parse_incoming_channels(pp.read_text(encoding="utf-8"))
+        out = {}
+        for ch, cfg in sorted(chans.items()):
+            topic = cfg.get("topic", "")
+            if topic:
+                out[topic] = {"channel": ch, "deserializer": cfg.get("value.deserializer", ""), "registry": _lookup_schema(topic)}
+        return {"success": True, "topics": out}
+    except Exception as e:  # noqa: BLE001
+        log.error("fetch_input_schemas.failed", path=properties_path, error=str(e))
+        return {"success": False, "error": str(e)}
+
+
+@tool
+def check_input_topic_format(properties_path: str, src_dir: str = "src/main/java") -> dict[str, Any]:
+    """受信トピックの形式 (レジストリの型) と、デシリアライザ・接続先の設定が合っているかを検査する (読み取り専用)。
+
+    Avro のトピックを JSON として読む設定は、起動のたびに失敗して再起動を繰り返す。実装の前後に呼ぶ。
+
+    Args:
+        properties_path: 対象リポジトリの src/main/resources/application.properties のパス
+        src_dir: デシリアライザのソースがあるディレクトリ (既定: src/main/java)
+    """
+    try:
+        ok1, pp = _resolve_safe(properties_path)
+        if not ok1 or not pp.is_file():
+            return {"success": False, "error": "許可されていないパス、またはファイルが見つかりません"}
+        text = pp.read_text(encoding="utf-8")
+        sources: dict[str, str] = {}
+        ok2, sd = _resolve_safe(src_dir)
+        if ok2 and sd.is_dir():
+            for f in sd.rglob("*.java"):
+                if f.stat().st_size <= _MAX_FILE_SIZE_BYTES:
+                    sources[str(f)] = f.read_text(encoding="utf-8", errors="ignore")
+        chans = parse_incoming_channels(text)
+        registry_types = {}
+        for cfg in chans.values():
+            t = cfg.get("topic", "")
+            if t and t not in registry_types:
+                found = _lookup_schema(t)
+                registry_types[t] = found["type"] if found else None
+        findings = _sorted(analyze_input_formats(text, sources, registry_types))
+        return {"success": True, "verdict": _verdict(findings), "registry_types": registry_types, "findings": findings}
+    except Exception as e:  # noqa: BLE001
+        log.error("check_input_topic_format.failed", path=properties_path, error=str(e))
         return {"success": False, "error": str(e)}
