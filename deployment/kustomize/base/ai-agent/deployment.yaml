@@ -69,19 +69,14 @@ spec:
             # Qwen4 の確保先 (MachineSet:Deployment を、先頭から試す順)。watcher の GPU_TARGETS と同じ値にすること
             # (aiagent-watcher.sh deploy が、この値から、CronJob の env と、MachineSet の権限 (Role) を作る)。
             # 状態の確認 (/api/v1/llm/coding/status) と、起動の要求 (/up) が使う。
-            # 並びは、安い順: g6e.12xlarge (L40S x4) → g6e.24xlarge → p4d.24xlarge (A100 x8)。AZ は、PVC (EBS) と同じ AZ のモデルへ対応づける。
-            # -g6e24 / -p4d の MachineSet は、script/gpu-machinesets.sh apply で作る。GPU 1 枚の MachineSet (-gpu) は入れない (廃止)。
+            # 候補は、g6e.12xlarge (L40S x4) の 3 AZ だけ。g6e.24xlarge と p4d.24xlarge (A100 x8) は、費用が高いため、入れない
+            # (入れると、チャットの「GPU を起動して」で、高額なマシンが選ばれる)。AZ は、PVC (EBS) と同じ AZ のモデルへ対応づける。
+            # GPU 1 枚の MachineSet (-gpu) は入れない (廃止)。-g6e24 / -p4d を使うときは、script/gpu-machinesets.sh apply で作り、ここへ足す。
             - name: GPU_TARGETS
               value: >-
                 ocp-bxfrr-gpu-us-east-2a:vllm-qwen4-35b-a3b-2a,
                 ocp-bxfrr-gpu-us-east-2c-g6e:vllm-qwen4-35b-a3b-2c,
-                ocp-bxfrr-gpu-us-east-2b:vllm-qwen4-35b-a3b,
-                ocp-bxfrr-gpu-us-east-2a-g6e24:vllm-qwen4-35b-a3b-2a,
-                ocp-bxfrr-gpu-us-east-2c-g6e24:vllm-qwen4-35b-a3b-2c,
-                ocp-bxfrr-gpu-us-east-2b-g6e24:vllm-qwen4-35b-a3b,
-                ocp-bxfrr-gpu-us-east-2a-p4d:vllm-qwen4-35b-a3b-2a,
-                ocp-bxfrr-gpu-us-east-2c-p4d:vllm-qwen4-35b-a3b-2c,
-                ocp-bxfrr-gpu-us-east-2b-p4d:vllm-qwen4-35b-a3b
+                ocp-bxfrr-gpu-us-east-2b:vllm-qwen4-35b-a3b
             # 全ての候補が容量不足のときの再試行。確保できるまで課金は発生しない。確保後は、ENSURE_HOURS で自動停止する。
             - {name: ENSURE_MAX_ATTEMPTS, value: "6"}
             - {name: ENSURE_RETRY_MINUTES, value: "20"}
