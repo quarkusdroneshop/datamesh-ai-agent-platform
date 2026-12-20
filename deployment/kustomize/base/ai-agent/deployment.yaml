@@ -77,6 +77,13 @@ spec:
                 ocp-bxfrr-gpu-us-east-2a:vllm-qwen4-35b-a3b-2a,
                 ocp-bxfrr-gpu-us-east-2c-g6e:vllm-qwen4-35b-a3b-2c,
                 ocp-bxfrr-gpu-us-east-2b:vllm-qwen4-35b-a3b
+            # Coding Agent が、入力トピックのスキーマ (Avro) を引く、各サイトの Apicurio Registry (HTTP の Route)。読み取りのみ。
+            # トピック名に接頭辞 (shop-asite. など) があれば、<SITE>_APICURIO_REGISTRY_URL、なければ APICURIO_REGISTRY_URL (既定: B サイト) を使う。
+            # DH からの 80 番は、NetworkPolicy ai-agent-registry-egress が許可する (script/refresh-kafka-egress.sh、IP は git に書かない)。
+            - {name: APICURIO_REGISTRY_URL, value: "http://droneshop-apicurioregistry-kafkasql.quarkusdroneshop-demo.router-default.apps.ocp.jkxjh.sandbox136.opentlc.com"}
+            - {name: ASITE_APICURIO_REGISTRY_URL, value: "http://droneshop-apicurioregistry-kafkasql.quarkusdroneshop-demo.router-default.apps.ocp.5v9sq.sandbox3948.opentlc.com"}
+            - {name: BSITE_APICURIO_REGISTRY_URL, value: "http://droneshop-apicurioregistry-kafkasql.quarkusdroneshop-demo.router-default.apps.ocp.jkxjh.sandbox136.opentlc.com"}
+            - {name: CSITE_APICURIO_REGISTRY_URL, value: "http://droneshop-apicurioregistry-kafkasql.quarkusdroneshop-demo.router-default.apps.ocp.rs8bq.sandbox417.opentlc.com"}
             # 全ての候補が容量不足のときの再試行。確保できるまで課金は発生しない。確保後は、ENSURE_HOURS で自動停止する。
             - {name: ENSURE_MAX_ATTEMPTS, value: "6"}
             - {name: ENSURE_RETRY_MINUTES, value: "20"}
