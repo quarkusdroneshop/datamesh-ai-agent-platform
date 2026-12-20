@@ -492,15 +492,21 @@ def fetch_input_schemas(properties_path: str) -> dict[str, Any]:
             if not topic:
                 continue
             found, reason = _lookup_schema_detail(topic)
+            expects_avro = "dataproduct-" in topic or "Avro" in cfg.get("value.deserializer", "")
             if found:
                 found = {k: v for k, v in found.items() if k != "_full"}
                 out[topic] = {"channel": ch, "deserializer": cfg.get("value.deserializer", ""), "schema_found": True,
                               "fields": sorted(avro_field_names(found["schema"])) if found["type"] == "AVRO" else [], "registry": found}
+            elif not expects_avro:
+                # JSON のトピックには、レジストリのスキーマが無い。ドメインのクラス (OrderBatch など) とテストで、形を確かめる
+                out[topic] = {"channel": ch, "deserializer": cfg.get("value.deserializer", ""), "schema_found": None,
+                              "format": "json", "note": "JSON のトピックです。レジストリにスキーマは無い。ドメインのクラスと既存のテストで、フィールドを確かめる",
+                              "registry": None}
             else:
                 out[topic] = {"channel": ch, "deserializer": cfg.get("value.deserializer", ""), "schema_found": False,
                               "reason": reason, "registry": None,
                               "instruction": "スキーマを取得できていません。フィールド名を推測して実装してはいけません。取得できない理由を、質問として返して止まる"}
-        missing = [t for t, v in out.items() if not v["schema_found"]]
+        missing = [t for t, v in out.items() if v["schema_found"] is False]
         if missing:
             return {"success": False, "error": "スキーマを取得できないトピックがあります: " + ", ".join(missing)
                     + "。推測で実装せず、この内容を質問として返して止まる", "topics": out}
@@ -549,8 +555,10 @@ def check_input_topic_format(properties_path: str, src_dir: str = "src/main/java
             if "dataproduct-" in t:
                 findings.append(_finding("high", "input-schema-unavailable", t, f"スキーマを取得できません: {why}",
                                          "推測で実装せず、取得できない理由を質問として返して止まる"))
-        for t, fl in fields_by_topic.items():
-            findings.extend(analyze_avro_field_usage(sources, fl, t))
+        if fields_by_topic:
+            # Avro の入力が複数あるとき、どの入力のレコードを読むコードか区別できないので、全入力のフィールドの和集合で検査する
+            all_fields = set().union(*fields_by_topic.values())
+            findings.extend(analyze_avro_field_usage(sources, all_fields, ", ".join(sorted(fields_by_topic))))
         findings = _sorted(findings)
         return {"success": True, "verdict": _verdict(findings), "registry_types": registry_types, "findings": findings}
     except Exception as e:  # noqa: BLE001

@@ -23,6 +23,10 @@
    - デシリアライザを AvroKafkaDeserializer (Apicurio、GenericRecord) にし、取得したスキーマのフィールドから、ドメインの値へ変換する。
    - レジストリの URL (apicurio.registry.url) は、環境変数 (APICURIO_REGISTRY_URL) から得る。ハードコードしない。
    - 取得したスキーマは、src/main/resources/avro/ に保存する (テストで、レジストリなしにレコードを組み立てるために使う)。
+   - 受信トピックが複数あるときは、トピックごとにチャンネルと受信メソッド (onInput1, onInput2 ...) がある。fetch_input_schemas は、トピックごとに結果を返す。
+     Avro のトピックは fields (スキーマ)、JSON のトピック (schema_found が null) は、ドメインのクラス (OrderBatch など) とテストで形を確かめる。
+     仕様が求める値 (会員 ID・金額・状態など) が、どの入力にあるかを、先に対応づける。どの入力にも無い値は、実装せず、質問として返す。
+     入力どうしを結びつけるキー (例: orderId) を決め、片方が先に届く場合 (到着順) の扱いは、仕様に従う。仕様に無ければ、質問として返す。
    - スキーマが取得できないとき (fetch_input_schemas が success=false / schema_found=false を返す、または check_input_topic_format に input-schema-unavailable が出る) は、
      フィールド名を推測して実装してはいけない。取得できない理由 (reason) を、質問として返して止まる。
    - コードで読むフィールド名 (record.get("...")) は、fetch_input_schemas の fields に載っているものだけを使う。

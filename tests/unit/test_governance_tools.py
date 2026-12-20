@@ -292,3 +292,54 @@ def test_check_input_topic_format_flags_unavailable_schema_and_bad_fields(monkey
     monkeypatch.setattr(G, "_lookup_schema_detail", lambda t: ({"type": "AVRO", "_full": _SCHEMA}, ""))
     r = G.check_input_topic_format.invoke({"properties_path": str(props), "src_dir": str(tmp_path / "src/main/java")})
     assert {x["rule"] for x in r["findings"]} == {"avro-field-not-in-schema"} and r["verdict"] == "FAIL"
+
+
+# ─── 複数の入力 (JSON + Avro) ─────────────────────────────────────────────────
+
+_TWO_PROPS = ("mp.messaging.incoming.orders-in.topic=orders-in\n"
+              "mp.messaging.incoming.orders-in.value.deserializer=io.x.infrastructure.OrderTicketDeserializer\n"
+              "mp.messaging.incoming.assembly-order-work.topic=dataproduct-assembly-order-work\n"
+              "mp.messaging.incoming.assembly-order-work.value.deserializer=io.apicurio.registry.serde.avro.AvroKafkaDeserializer\n"
+              "mp.messaging.incoming.assembly-order-work.apicurio.registry.url=http://r\n")
+
+
+def test_parse_two_channels():
+    c = G.parse_incoming_channels(_TWO_PROPS)
+    assert {k: v["topic"] for k, v in c.items()} == {"orders-in": "orders-in", "assembly-order-work": "dataproduct-assembly-order-work"}
+
+
+def test_two_inputs_fine_when_each_matches_its_format():
+    f = G.analyze_input_formats(_TWO_PROPS, {**_JSON_SRC, **_AVRO_SRC},
+                                {"orders-in": None, "dataproduct-assembly-order-work": "AVRO"})
+    assert f == []
+
+
+def test_fetch_schemas_json_topic_is_not_a_failure(monkeypatch, tmp_path):
+    props = tmp_path / "application.properties"
+    props.write_text(_TWO_PROPS, encoding="utf-8")
+    monkeypatch.setattr(G, "_resolve_safe", lambda p: (True, props))
+
+    def fake(topic):
+        if topic.startswith("dataproduct-"):
+            return {"artifact_id": "a", "type": "AVRO", "schema": _SCHEMA, "truncated": False, "_full": _SCHEMA}, ""
+        return None, "未登録"
+    monkeypatch.setattr(G, "_lookup_schema_detail", fake)
+    r = G.fetch_input_schemas.invoke({"properties_path": str(props)})
+    assert r["success"] is True
+    assert r["topics"]["orders-in"]["schema_found"] is None and r["topics"]["orders-in"]["format"] == "json"
+    assert r["topics"]["dataproduct-assembly-order-work"]["schema_found"] is True
+
+
+def test_field_check_uses_union_of_avro_inputs(monkeypatch, tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/K.java").write_text('import org.apache.avro.generic.GenericRecord;\nr.get("a"); r.get("b");', encoding="utf-8")
+    props = tmp_path / "application.properties"
+    props.write_text("mp.messaging.incoming.x.topic=dataproduct-x\nmp.messaging.incoming.x.value.deserializer=io.apicurio.registry.serde.avro.AvroKafkaDeserializer\n"
+                     "mp.messaging.incoming.y.topic=dataproduct-y\nmp.messaging.incoming.y.value.deserializer=io.apicurio.registry.serde.avro.AvroKafkaDeserializer\n"
+                     "mp.messaging.incoming.x.apicurio.registry.url=http://r\n", encoding="utf-8")
+    monkeypatch.setattr(G, "_resolve_safe", lambda p: (True, __import__("pathlib").Path(p)))
+    schemas = {"dataproduct-x": '{"type":"record","name":"X","fields":[{"name":"a","type":"string"}]}',
+               "dataproduct-y": '{"type":"record","name":"Y","fields":[{"name":"b","type":"string"}]}'}
+    monkeypatch.setattr(G, "_lookup_schema_detail", lambda t: ({"type": "AVRO", "_full": schemas[t]}, ""))
+    r = G.check_input_topic_format.invoke({"properties_path": str(props), "src_dir": str(tmp_path / "src")})
+    assert r["findings"] == []   # a は X に、b は Y にある。どちらも、スキーマのどれかに存在する
