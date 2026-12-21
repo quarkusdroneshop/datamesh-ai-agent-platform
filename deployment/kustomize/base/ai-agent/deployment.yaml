@@ -63,6 +63,7 @@ spec:
             - {name: LLM_CODING_BASE_URL, value: "http://vllm-qwen4.ai-model-serving.svc.cluster.local:8000/v1"}
             - {name: LLM_CODING_MODEL, value: qwen4-35b-a3b}
             - {name: LLM_CODING_MAX_LEN, value: "65536"}     # vLLM の --max-model-len と合わせる
+            - {name: CODING_MAX_TOOL_ITERATIONS, value: "96"}     # Coding Agent が 1 ターンで LLM を呼べる回数 (既定 48 だと、調査で使い切り、PR まで届かないことがある)
             # Qwen4 が応答せず Qwen3 (LLM_CHAT_ALT_*) が応答するときは、Coding Agent は Qwen3 で実施する (Qwen4 は起動しない)。
             # 無効にするなら LLM_CODING_FALLBACK_ALT=0。Qwen3 の文脈長 (--max-model-len) は下の値。
             - {name: LLM_CHAT_ALT_MAX_LEN, value: "24576"}
