@@ -192,11 +192,61 @@ def test_avro_without_registry_url_is_high():
     assert [x["rule"] for x in f] == ["input-avro-no-registry-url"]
 
 
-def test_global_registry_url_is_accepted():
+def test_kafka_prefixed_registry_url_is_accepted():
     f = G.analyze_input_formats(_props("dataproduct-x", "io.x.infrastructure.WorkDeserializer",
                                        extra="kafka.apicurio.registry.url=http://r\n"),
                                 _AVRO_SRC, {"dataproduct-x": "AVRO"})
     assert f == []
+
+
+def test_bare_global_registry_url_is_not_accepted():
+    """接頭辞の無い「apicurio.registry.url=...」は、デシリアライザに渡らない (reward で起動に失敗した)。"""
+    f = G.analyze_input_formats(_props("dataproduct-x", "io.x.infrastructure.WorkDeserializer",
+                                       extra="apicurio.registry.url=${APICURIO_REGISTRY_URL:http://localhost:8080/apis/registry/v2}\n"),
+                                _AVRO_SRC, {"dataproduct-x": "AVRO"})
+    assert [x["rule"] for x in f] == ["input-avro-no-registry-url"]
+    assert "Missing registry base url" in f[0]["detail"]
+
+
+# ─── チャンネルの配線 (failure-strategy / @Channel / @Incoming) ───────────────────────
+_PROPS_WIRING = (
+    "mp.messaging.incoming.orders-in.topic=t\n"
+    "mp.messaging.outgoing.rewards.connector=smallrye-kafka\n"
+    "mp.messaging.outgoing.rewards.topic=rewards\n")
+
+
+def test_invalid_failure_strategy_is_high():
+    f = G.analyze_channel_wiring(_PROPS_WIRING + "mp.messaging.incoming.orders-in.failure-strategy=dead-letter-channel\n", {})
+    assert [x["rule"] for x in f] == ["input-invalid-failure-strategy"]
+
+
+def test_valid_failure_strategies_pass():
+    for v in ("fail", "ignore", "dead-letter-queue"):
+        assert G.analyze_channel_wiring(_PROPS_WIRING + f"mp.messaging.incoming.orders-in.failure-strategy={v}\n", {}) == []
+
+
+def test_channel_name_not_in_outgoing_config_is_high():
+    src = {"/w/KafkaService.java": '@Inject @Channel("rewards-out") Emitter<Object> e;'}
+    f = G.analyze_channel_wiring(_PROPS_WIRING, src)
+    assert [x["rule"] for x in f] == ["output-channel-not-configured"]
+    assert "rewards-out" in f[0]["detail"] and "rewards" in f[0]["detail"]
+
+
+def test_channel_name_matching_outgoing_config_passes():
+    src = {"/w/KafkaService.java": '@Inject @Channel("rewards") Emitter<Object> e;'}
+    assert G.analyze_channel_wiring(_PROPS_WIRING, src) == []
+
+
+def test_two_incoming_subscribers_on_one_channel_is_high():
+    src = {"/w/KafkaService.java": '@Incoming("orders-in") void a(Object o) {}',
+           "/w/RewardConsumer.java": '@Incoming("orders-in") void b(Object o) {}'}
+    f = G.analyze_channel_wiring(_PROPS_WIRING, src)
+    assert [x["rule"] for x in f] == ["input-multiple-subscribers"]
+
+
+def test_one_subscriber_per_channel_passes():
+    src = {"/w/KafkaService.java": '@Incoming("orders-in") void a(Object o) {}\n@Incoming("other") void b(Object o) {}'}
+    assert G.analyze_channel_wiring(_PROPS_WIRING, src) == []
 
 
 def test_json_topic_with_json_deserializer_passes():
@@ -336,7 +386,7 @@ def test_field_check_uses_union_of_avro_inputs(monkeypatch, tmp_path):
     props = tmp_path / "application.properties"
     props.write_text("mp.messaging.incoming.x.topic=dataproduct-x\nmp.messaging.incoming.x.value.deserializer=io.apicurio.registry.serde.avro.AvroKafkaDeserializer\n"
                      "mp.messaging.incoming.y.topic=dataproduct-y\nmp.messaging.incoming.y.value.deserializer=io.apicurio.registry.serde.avro.AvroKafkaDeserializer\n"
-                     "mp.messaging.incoming.x.apicurio.registry.url=http://r\n", encoding="utf-8")
+                     "mp.messaging.incoming.x.apicurio.registry.url=http://r\nmp.messaging.incoming.y.apicurio.registry.url=http://r\n", encoding="utf-8")
     monkeypatch.setattr(G, "_resolve_safe", lambda p: (True, __import__("pathlib").Path(p)))
     schemas = {"dataproduct-x": '{"type":"record","name":"X","fields":[{"name":"a","type":"string"}]}',
                "dataproduct-y": '{"type":"record","name":"Y","fields":[{"name":"b","type":"string"}]}'}

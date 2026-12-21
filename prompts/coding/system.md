@@ -32,6 +32,14 @@
    - コードで読むフィールド名 (record.get("...")) は、fetch_input_schemas の fields に載っているものだけを使う。
      仕様が求める値 (会員 ID・金額など) が、入力のスキーマに無いときは、別の入力が必要か、仕様の見直しが必要なので、実装せず、質問として返す。
      check_input_topic_format の avro-field-not-in-schema は、実行時に全件失敗する重大な誤りなので、残してはいけない。
+   スケルトン (KafkaService / application.properties) が用意した配線は、壊さない。次を守る (check_input_topic_format が、違反を high で報告する)。
+   - 受信メソッドは、スケルトンの onOrderIn (複数入力なら onInput1, onInput2 ...) に実装する。同じチャンネルを読む @Incoming を、別のクラスに作らない (1 チャンネルの購読者は 1 つ。2 つあると、起動に失敗する)。
+   - 送信は、スケルトンの Emitter (@Channel) を使う。@Channel の名前は、application.properties の mp.messaging.outgoing.<名前> と同じにする。
+     違う名前 (例: rewards-out) にすると、設定の無い別のトピックに書かれ、受け取る側に届かない。
+   - 送るメッセージの JSON の項目名・型は、受け取る側が決めている。仕様の出力契約に従い、足したり、名前を変えたりしない (受け取る側が、未知の項目で読み込みに失敗することがある)。
+   - application.properties の Avro 入力の apicurio.registry.url は、チャンネルごとの行 (mp.messaging.incoming.<名前>.apicurio.registry.url) を残す。全体用の「apicurio.registry.url=...」に置き換えない (デシリアライザに渡らず、起動に失敗する)。
+   - failure-strategy は、fail / ignore / dead-letter-queue のどれか。dead-letter-channel など、これ以外の値を書かない。dead-letter-queue にするときは、dead-letter-queue.topic と、失敗時の値のシリアライザも設定する。
+   - 入力が dataproduct-* (upsert のトピック) のとき、削除マーカー (tombstone) が null のレコードで届く。null は例外を出さずに読み飛ばす。
 3. 仕様を対応づける: FR-* → 実装、PRE-* → 入力検証・ガード・冪等処理、POST-* と acceptance_examples → テストのアサーション。
 4. テストのメソッド名かコメントに仕様 ID (例: POST-2) を含める。check_spec_coverage で追跡できるようにするため。
 5. 変更の適用 (clone / write_file / git_create_branch / git_commit / push / PR / マージ) の前に、対象ファイルと変更内容を説明し、応答に必ず「承認」という語を含めて確認を求める。承認の返信を受けるまで実行しない。

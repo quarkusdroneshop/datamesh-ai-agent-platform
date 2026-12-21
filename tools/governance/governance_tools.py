@@ -285,6 +285,16 @@ def check_spec_coverage(spec_path: str, test_dir: str) -> dict[str, Any]:
 _IN_PROP = re.compile(r"^(?:%prod\.)?mp\.messaging\.incoming\.([\w\-]+)\.(topic|value\.deserializer|apicurio\.registry\.url)\s*=\s*(.*?)\s*$")
 _AVRO_HINT = re.compile(r"AvroKafkaDeserializer|GenericRecord|org\.apache\.avro|SpecificRecord")
 _JSON_HINT = re.compile(r"ObjectMapper|JsonMapper|JsonbBuilder|Jsonb\b")
+# レジストリの URL がデシリアライザに渡る書き方: チャンネルごと / kafka.* (全クライアント共通) / コネクタ共通。
+# 接頭辞の無い「apicurio.registry.url=...」だけの行は、渡らない (Missing registry base url で起動に失敗する)
+_REGISTRY_URL_SHARED = re.compile(
+    r"^(?:%prod\.)?(?:kafka\.|mp\.messaging\.connector\.smallrye-kafka\.)apicurio\.registry\.url\s*=\s*\S", re.M)
+_REGISTRY_URL_BARE = re.compile(r"^(?:%prod\.)?apicurio\.registry\.url\s*=", re.M)
+_FAILURE_STRATEGIES = {"fail", "ignore", "dead-letter-queue"}
+_FAILURE_PROP = re.compile(r"^(?:%\w+\.)?mp\.messaging\.incoming\.([\w\-]+)\.failure-strategy\s*=\s*(.*?)\s*$", re.M)
+_OUT_CHANNEL_PROP = re.compile(r"^(?:%\w+\.)?mp\.messaging\.outgoing\.([\w\-]+)\.", re.M)
+_CHANNEL_ANNOT = re.compile(r'@Channel\(\s*"([^"]+)"\s*\)')
+_INCOMING_ANNOT = re.compile(r'@Incoming\(\s*"([^"]+)"\s*\)')
 _SITE_PREFIX = re.compile(r"^shop-(asite|bsite|csite)\.(.+)$")
 _SCHEMA_MAX_CHARS = 6000
 
@@ -361,10 +371,13 @@ def analyze_input_formats(
                 "high", "input-avro-read-as-json", target,
                 f"{origin} ですが、デシリアライザ {cfg.get('value.deserializer', '')} は JSON として読みます。起動のたびにデシリアライズに失敗します",
                 "AvroKafkaDeserializer (Apicurio) で GenericRecord として読み、ドメインの値へ変換するデシリアライザに替える。スキーマは fetch_input_schemas で得る"))
-        elif looks_avro and kind == "avro" and not cfg.get("apicurio.registry.url") and "apicurio.registry.url" not in properties:
+        elif looks_avro and kind == "avro" and not cfg.get("apicurio.registry.url") and not _REGISTRY_URL_SHARED.search(properties):
+            bare = bool(_REGISTRY_URL_BARE.search(properties))
             findings.append(_finding(
                 "high", "input-avro-no-registry-url", target,
-                "Avro で読むのに、レジストリの URL (apicurio.registry.url) の設定がありません",
+                ("全体用の「apicurio.registry.url=...」だけで、チャンネルごとの設定がありません。この書き方は、デシリアライザに渡らず、"
+                 "「Missing registry base url」で起動に失敗します" if bare else
+                 "Avro で読むのに、レジストリの URL (apicurio.registry.url) の設定がありません"),
                 f"mp.messaging.incoming.{ch}.apicurio.registry.url=${{APICURIO_REGISTRY_URL:...}}/apis/registry/v2 を追加する (値は環境変数から。ハードコードしない)"))
         elif looks_avro and kind == "unknown":
             findings.append(_finding(
@@ -376,6 +389,44 @@ def analyze_input_formats(
                 "high", "input-json-read-as-avro", target,
                 f"レジストリの型が {reg} ですが、デシリアライザ {cfg.get('value.deserializer', '')} は Avro として読みます",
                 "トピックの形式に合うデシリアライザに替える"))
+    return findings
+
+
+def analyze_channel_wiring(properties: str, sources: dict[str, str]) -> list[dict[str, str]]:
+    """application.properties とコードの、チャンネルの配線の食い違いを検査する (起動の失敗・出力の迷子を防ぐ)。
+
+    過去事例 (reward):
+    - failure-strategy に無効な値 (dead-letter-channel) を書き、起動に失敗した
+    - @Channel("rewards-out") と書き、設定のある rewards と合わず、別のトピック rewards-out に書かれた
+    - 同じチャンネルを 2 つの @Incoming が読み、TooManyDownstreamCandidates で起動に失敗した
+    """
+    findings: list[dict[str, str]] = []
+    for ch, val in _FAILURE_PROP.findall(properties):
+        if val not in _FAILURE_STRATEGIES:
+            findings.append(_finding(
+                "high", "input-invalid-failure-strategy", ch,
+                f"failure-strategy={val} は無効です (使えるのは fail / ignore / dead-letter-queue)。起動に失敗します",
+                "ignore (ログに出して読み飛ばす) か、dead-letter-queue (dead-letter-queue.topic も設定) にする"))
+    out_channels = set(_OUT_CHANNEL_PROP.findall(properties))
+    incoming: dict[str, list[str]] = {}
+    for path, src in sorted(sources.items()):
+        for ch in _CHANNEL_ANNOT.findall(src):
+            if ch not in out_channels:
+                findings.append(_finding(
+                    "high", "output-channel-not-configured", f"{ch} ({path.rsplit('/', 1)[-1]})",
+                    f'@Channel("{ch}") に対応する mp.messaging.outgoing.{ch}.* の設定がありません。'
+                    f"設定の無いチャンネルは、{ch} という名前の別のトピックに書かれ、受け取る側に届きません"
+                    f"(設定にあるのは: {', '.join(sorted(out_channels)) or 'なし'})",
+                    "@Channel の名前を、application.properties の outgoing のチャンネル名に合わせる"))
+        for ch in _INCOMING_ANNOT.findall(src):
+            incoming.setdefault(ch, []).append(path.rsplit("/", 1)[-1])
+    for ch, files in sorted(incoming.items()):
+        if len(files) > 1:
+            findings.append(_finding(
+                "high", "input-multiple-subscribers", ch,
+                f'チャンネル {ch} を、{len(files)} か所の @Incoming ({", ".join(files)}) が読みます。1 チャンネルの購読者は 1 つです。'
+                "起動に失敗します (TooManyDownstreamCandidates)",
+                "受信メソッドを 1 つにまとめる (スケルトンの KafkaService の受信メソッドに実装する)"))
     return findings
 
 
@@ -551,6 +602,7 @@ def check_input_topic_format(properties_path: str, src_dir: str = "src/main/java
                 if not found:
                     reasons[t] = reason
         findings = analyze_input_formats(text, sources, registry_types)
+        findings.extend(analyze_channel_wiring(text, sources))
         for t, why in reasons.items():
             if "dataproduct-" in t:
                 findings.append(_finding("high", "input-schema-unavailable", t, f"スキーマを取得できません: {why}",
