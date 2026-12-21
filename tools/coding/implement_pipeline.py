@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -175,6 +176,22 @@ class Pipeline:
         log.info("coding_pipeline.step", step=msg)
         self.progress(f"{head}{msg} ({sec // 60}分{sec % 60:02d}秒)")
 
+    def _with_heartbeat(self, label: str, fn: Callable[[], Any], every: float = 20.0) -> Any:
+        """長い処理の間、every 秒ごとに、経過を出す (ログが止まって見えないようにする)。"""
+        stop = threading.Event()
+        t0 = time.monotonic()
+
+        def beat() -> None:
+            while not stop.wait(every):
+                self._step(f"{label}… {int(time.monotonic() - t0)} 秒経過")
+
+        th = threading.Thread(target=beat, daemon=True)
+        th.start()
+        try:
+            return fn()
+        finally:
+            stop.set()
+
     def _denied(self, tool: str) -> str | None:
         reason = self.authorize(tool)
         return f"ツール {tool} は、実行できません: {reason}" if reason else None
@@ -231,9 +248,13 @@ class Pipeline:
         """ビルド・テストと、契約・仕様網羅・設定の検査。問題の一覧 (空なら通過)。"""
         problems: list[str] = []
         self._step("ビルドとテスト (mvn test) を実行しています", 6)
-        mv = self.tools.maven(repo_path=str(repo), goal="test")
+        mv = self._with_heartbeat("mvn test を実行中", lambda: self.tools.maven(repo_path=str(repo), goal="test"))
         if not mv.get("success"):
             return [f"run_maven が実行できませんでした: {mv.get('error')}"]
+        m = re.findall(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+)", mv.get("output_tail", "") or "")
+        if m:
+            n, fl, er = (int(x) for x in m[-1])
+            self._step(f"mvn test の結果: {n} 件実行、失敗 {fl}、エラー {er}")
         if not mv.get("passed"):
             errs = mv.get("errors") or []
             tail = mv.get("output_tail", "")
@@ -299,7 +320,7 @@ class Pipeline:
                 prompt += ("\n\n## 前回の出力の問題 (すべて直して、全ファイルを、もう一度、全文で出力する)\n" + "\n".join(f"- {p}" for p in problems)
                            + "\n\n## 前回の出力したファイル\n" + "\n\n".join(f"=== FILE: {p} ===\n{b}=== END ===" for p, b in files))
             try:
-                out = self.llm(system, prompt)
+                out = self._with_heartbeat(f"Qwen4 が生成中です (試行 {attempt})", lambda: self.llm(system, prompt))
             except Exception as e:  # noqa: BLE001
                 self.record("coding_pipeline", "error", stage="llm", error=str(e)[:200])
                 return f"実装できませんでした。モデルの呼び出しに失敗しました: {e}"
@@ -312,7 +333,9 @@ class Pipeline:
                     return f"実装できませんでした。{err}"
                 problems = self._verify(repo, spec_path, files, topics)
             if problems:
-                self._step(f"問題 {len(problems)} 件。モデルに伝えて、やり直します: " + problems[0].splitlines()[0][:120])
+                self._step(f"問題 {len(problems)} 件。モデルに伝えて、やり直します")
+                for i, p in enumerate(problems[:5], 1):
+                    self._step(f"  問題 {i}: " + p.splitlines()[0][:160])
             else:
                 self._step("検査を、すべて通りました")
             self.record("coding_pipeline", "ok" if not problems else "retry", stage="attempt", n=attempt, problems=len(problems))
