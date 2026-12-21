@@ -110,3 +110,26 @@ def test_load_feature_spec_reads_file(monkeypatch, tmp_path):
     assert r["success"] and r["ready_to_implement"] is True
     f.write_text(yaml.safe_dump(_spec(open_questions=["q"])), encoding="utf-8")
     assert C.load_feature_spec.invoke({"spec_path": str(f)})["ready_to_implement"] is False
+
+
+def test_summarize_maven_errors_reads_compile_error_with_symbol():
+    from tools.coding.coding_tools import summarize_maven_errors
+
+    out = (
+        "[INFO] BUILD FAILURE\n"
+        "[\x1b[1;31mERROR\x1b[m] /workspace/r/src/main/java/io/x/KafkaService.java:[37,44] cannot find symbol\n"
+        "[ERROR]   symbol:   variable PROCESSING\n"
+        "[ERROR]   location: class org.eclipse.microprofile.reactive.messaging.Acknowledgment.Strategy\n"
+        "[ERROR] -> [Help 1]\n"
+    )
+    got = summarize_maven_errors(out)
+    assert got == [
+        "KafkaService.java:37:44 cannot find symbol / symbol: variable PROCESSING / location: "
+        "class org.eclipse.microprofile.reactive.messaging.Acknowledgment.Strategy"
+    ]
+
+
+def test_summarize_maven_errors_empty_when_no_java_error():
+    from tools.coding.coding_tools import summarize_maven_errors
+
+    assert summarize_maven_errors("[INFO] BUILD SUCCESS\n") == []

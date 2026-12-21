@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -98,6 +99,39 @@ def build_maven_command(repo: Path, goal: str) -> list[str]:
     return [exe, "-B", "-ntp", f"-Dmaven.repo.local={local_repo}", goal]
 
 
+_MAVEN_ERR_LINE = re.compile(r"^\[ERROR\]\s+(?P<file>/\S+\.java):\[(?P<line>\d+),(?P<col>\d+)\]\s*(?P<msg>.*)$")
+_MAVEN_DETAIL = re.compile(r"^\[ERROR\]\s+(symbol|location|required|found|reason):\s*(.*)$")
+_MAVEN_TEST_FAIL = re.compile(r"^\[ERROR\]\s+(?:Failures|Errors):\s*$|^\[ERROR\]\s+(\S+\.\w+(?:\.\w+)?:\d+.*)$")
+
+
+def summarize_maven_errors(output: str, limit: int = 8) -> list[str]:
+    """Maven の出力から、コンパイルエラー (ファイル:行:列、メッセージ、symbol / location) と、失敗したテストを、短い一覧にする。
+
+    Agent が、出力の末尾を読み違えて、手当たり次第に検索するのを防ぐ (reward で、存在しない Strategy.PROCESSING を直せず、検索を 153 回呼んだ)。
+    """
+    found: list[str] = []
+    lines = output.splitlines()
+    for i, raw in enumerate(lines):
+        line = re.sub(r"\x1b\[[0-9;]*m", "", raw).strip()
+        m = _MAVEN_ERR_LINE.match(line)
+        if m:
+            entry = f"{m['file'].rsplit('/', 1)[-1]}:{m['line']}:{m['col']} {m['msg']}".strip()
+            for nxt in lines[i + 1:i + 4]:
+                d = _MAVEN_DETAIL.match(re.sub(r"\x1b\[[0-9;]*m", "", nxt).strip())
+                if not d:
+                    break
+                entry += f" / {d.group(1)}: {d.group(2)}"
+            if entry not in found:
+                found.append(entry)
+        else:
+            t = _MAVEN_TEST_FAIL.match(line)
+            if t and t.group(2) and t.group(2) not in found:
+                found.append("テスト失敗: " + t.group(2))
+        if len(found) >= limit:
+            break
+    return found
+
+
 @tool
 def run_maven(repo_path: str, goal: str = "test") -> dict[str, Any]:
     """リポジトリで Maven のビルド/テストを実行する。ゴールは compile / test / verify のみ。
@@ -119,8 +153,14 @@ def run_maven(repo_path: str, goal: str = "test") -> dict[str, Any]:
         out = (r.stdout + "\n" + r.stderr).strip()
         if r.returncode == 0 and goal in ("test", "verify"):
             build_gate.mark_passed(repo)
-        return {"success": True, "goal": goal, "passed": r.returncode == 0, "exit_code": r.returncode,
-                "output_tail": out[-_OUTPUT_TAIL_CHARS:]}
+        result = {"success": True, "goal": goal, "passed": r.returncode == 0, "exit_code": r.returncode,
+                  "output_tail": out[-_OUTPUT_TAIL_CHARS:]}
+        if r.returncode != 0:
+            errors = summarize_maven_errors(out)
+            if errors:
+                # 先に読む。エラーに出たクラス・メソッドだけを調べ、pom.xml や、無関係な検索に回数を使わない
+                result["errors"] = errors
+        return result
     except subprocess.TimeoutExpired:
         return {"success": False, "error": f"タイムアウト ({_MAVEN_TIMEOUT_SECONDS}s)"}
     except ValueError as e:
