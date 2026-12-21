@@ -291,6 +291,8 @@ _REGISTRY_URL_SHARED = re.compile(
     r"^(?:%prod\.)?(?:kafka\.|mp\.messaging\.connector\.smallrye-kafka\.)apicurio\.registry\.url\s*=\s*\S", re.M)
 _REGISTRY_URL_BARE = re.compile(r"^(?:%prod\.)?apicurio\.registry\.url\s*=", re.M)
 _FAILURE_STRATEGIES = {"fail", "ignore", "dead-letter-queue"}
+_INCOMING_ANY = re.compile(r"^(?:%\w+\.)?mp\.messaging\.incoming\.([\w\-]+)\.([\w.\-]+)\s*=\s*(.*?)\s*$", re.M)
+_STD_AVRO_DESERIALIZER = "io.apicurio.registry.serde.avro.AvroKafkaDeserializer"
 _FAILURE_PROP = re.compile(r"^(?:%\w+\.)?mp\.messaging\.incoming\.([\w\-]+)\.failure-strategy\s*=\s*(.*?)\s*$", re.M)
 _OUT_CHANNEL_PROP = re.compile(r"^(?:%\w+\.)?mp\.messaging\.outgoing\.([\w\-]+)\.", re.M)
 _CHANNEL_ANNOT = re.compile(r'@Channel\(\s*"([^"]+)"\s*\)')
@@ -407,6 +409,25 @@ def analyze_channel_wiring(properties: str, sources: dict[str, str]) -> list[dic
                 "high", "input-invalid-failure-strategy", ch,
                 f"failure-strategy={val} は無効です (使えるのは fail / ignore / dead-letter-queue)。起動に失敗します",
                 "ignore (ログに出して読み飛ばす) か、dead-letter-queue (dead-letter-queue.topic も設定) にする"))
+    # dead-letter-queue: DLQ に書くシリアライザを、明示しないと、デシリアライザの名前から決まる (独自の名前だと、存在しないクラスになり、起動に失敗する)
+    cfg_by_ch: dict[str, dict[str, str]] = {}
+    for ch, key, val in _INCOMING_ANY.findall(properties):
+        cfg_by_ch.setdefault(ch, {})[key] = val
+    for ch, cfg in sorted(cfg_by_ch.items()):
+        if cfg.get("failure-strategy") == "dead-letter-queue" and not cfg.get("dead-letter-queue.value.serializer"):
+            findings.append(_finding(
+                "high", "input-dlq-serializer-unset", ch,
+                "failure-strategy=dead-letter-queue ですが、dead-letter-queue.value.serializer がありません。"
+                "シリアライザの名前は、デシリアライザの名前から決まるので、独自のデシリアライザだと、存在しないクラス (例: AvroOrderSerializer) になり、"
+                "ClassNotFoundException で起動に失敗します (reward で発生)",
+                "failure-strategy=ignore に戻す (スケルトンの既定)。DLQ が要るときは、dead-letter-queue.value.serializer に、実在するクラスを指定する"))
+        des = cfg.get("value.deserializer", "")
+        topic = cfg.get("topic", "")
+        if "dataproduct-" in topic and des and des != _STD_AVRO_DESERIALIZER:
+            findings.append(_finding(
+                "medium", "input-avro-custom-deserializer", f"{ch} ({topic})",
+                f"データプロダクト (Avro) の入力を、独自のデシリアライザ {des} で読んでいます。スキーマに足された項目 (会員ID・合計金額など) を、取りこぼしたり、JSON 用のクラスに無理に当てはめたりしがちです",
+                f"スケルトンの {_STD_AVRO_DESERIALIZER} (GenericRecord) のまま使い、record.get(\"<項目>\") で読む"))
     out_channels = set(_OUT_CHANNEL_PROP.findall(properties))
     incoming: dict[str, list[str]] = {}
     for path, src in sorted(sources.items()):

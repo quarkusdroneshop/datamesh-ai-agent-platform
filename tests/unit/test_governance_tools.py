@@ -221,8 +221,12 @@ def test_invalid_failure_strategy_is_high():
 
 
 def test_valid_failure_strategies_pass():
-    for v in ("fail", "ignore", "dead-letter-queue"):
+    for v in ("fail", "ignore"):
         assert G.analyze_channel_wiring(_PROPS_WIRING + f"mp.messaging.incoming.orders-in.failure-strategy={v}\n", {}) == []
+    # dead-letter-queue は、DLQ 用のシリアライザの指定が要る (無いと input-dlq-serializer-unset)
+    dlq = (_PROPS_WIRING + "mp.messaging.incoming.orders-in.failure-strategy=dead-letter-queue\n"
+           "mp.messaging.incoming.orders-in.dead-letter-queue.value.serializer=org.apache.kafka.common.serialization.StringSerializer\n")
+    assert G.analyze_channel_wiring(dlq, {}) == []
 
 
 def test_channel_name_not_in_outgoing_config_is_high():
@@ -393,3 +397,28 @@ def test_field_check_uses_union_of_avro_inputs(monkeypatch, tmp_path):
     monkeypatch.setattr(G, "_lookup_schema_detail", lambda t: ({"type": "AVRO", "_full": schemas[t]}, ""))
     r = G.check_input_topic_format.invoke({"properties_path": str(props), "src_dir": str(tmp_path / "src")})
     assert r["findings"] == []   # a は X に、b は Y にある。どちらも、スキーマのどれかに存在する
+
+
+def test_dlq_without_serializer_is_high():
+    """独自デシリアライザ + dead-letter-queue は、AvroOrderSerializer が無く、起動に失敗した (reward)。"""
+    props = ("mp.messaging.incoming.orders-in.topic=dataproduct-x\n"
+             "mp.messaging.incoming.orders-in.value.deserializer=io.x.AvroOrderDeserializer\n"
+             "mp.messaging.incoming.orders-in.failure-strategy=dead-letter-queue\n"
+             "mp.messaging.incoming.orders-in.dead-letter-queue.topic=reward-dlq\n")
+    rules = [x["rule"] for x in G.analyze_channel_wiring(props, {})]
+    assert "input-dlq-serializer-unset" in rules
+    assert "input-avro-custom-deserializer" in rules
+
+
+def test_dlq_with_explicit_serializer_passes():
+    props = ("mp.messaging.incoming.orders-in.topic=orders-in\n"
+             "mp.messaging.incoming.orders-in.failure-strategy=dead-letter-queue\n"
+             "mp.messaging.incoming.orders-in.dead-letter-queue.value.serializer=org.apache.kafka.common.serialization.StringSerializer\n")
+    assert G.analyze_channel_wiring(props, {}) == []
+
+
+def test_standard_avro_deserializer_on_dataproduct_passes():
+    props = ("mp.messaging.incoming.orders-in.topic=dataproduct-x\n"
+             "mp.messaging.incoming.orders-in.value.deserializer=io.apicurio.registry.serde.avro.AvroKafkaDeserializer\n"
+             "mp.messaging.incoming.orders-in.failure-strategy=ignore\n")
+    assert G.analyze_channel_wiring(props, {}) == []

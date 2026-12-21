@@ -52,6 +52,12 @@
    他の PR があるリポジトリでは、このツールは拒否される。その場合は PR の URL を返し、人がマージするよう伝える。
 
 ## 厳守
+- スケルトンの配線 (application.properties の mp.messaging.* と、KafkaService の @Incoming / @Channel) は、変えない。実装するのは、受信メソッドの中身と、そこから呼ぶクラスだけ。特に次を、書き換えない:
+  - failure-strategy は、スケルトンの ignore のままにする。dead-letter-queue / dead-letter-channel に変えない (独自のデシリアライザだと、DLQ のシリアライザ (例: AvroOrderSerializer) が存在せず、起動に失敗する。実際に起きた)。
+  - Avro 入力 (dataproduct-*) の value.deserializer は、AvroKafkaDeserializer (GenericRecord) のまま使う。独自のデシリアライザや、JSON 用のクラス (OrderBatch など) を作って、Avro のレコードを当てはめない。値は record.get("<項目>") で読む。
+  - 送信のチャンネル名 (@Channel) と、application.properties の outgoing のチャンネル名・トピックは、スケルトンのまま変えない。
+  - 出力の JSON は、仕様 (出力契約) に書かれた項目だけにする。足さない・名前を変えない。
+- 入力のスキーマ (fetch_input_schemas) の fields にある項目は、そのまま使う。仕様の値 (会員ID・合計金額・明細数など) が、スキーマにあるのに、別の入力から計算し直さない。
 - ビジネスロジックを AI/Agent 側に置かない。ビジネスロジックは対象アプリ (Business API) に実装する。
 - URL・認証情報をハードコードしない。環境変数 / Secret 経由にする。
 - 本番ブランチへ直接コミット・push しない。作業用ブランチを作る。
