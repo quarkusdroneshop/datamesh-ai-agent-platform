@@ -12,6 +12,10 @@
     { "name": "stockQuantity", "type": ["null", "long"], "default": null, "doc": "品目の最新在庫数 (未観測は null)" },
     { "name": "stockStatus", "type": { "type": "enum", "name": "StockStatus", "symbols": ["IN_STOCK", "LOW", "OUT", "UNKNOWN"] } },
     { "name": "requestedAt", "type": { "type": "long", "logicalType": "timestamp-millis" } },
-    { "name": "updatedAt", "type": { "type": "long", "logicalType": "timestamp-millis" } }
+    { "name": "updatedAt", "type": { "type": "long", "logicalType": "timestamp-millis" } },
+    { "name": "loyaltyMemberId", "type": ["null", "string"], "default": null, "doc": "会員ID (メールアドレス)。会員でない注文は null" },
+    { "name": "price", "type": ["null", { "type": "bytes", "logicalType": "decimal", "precision": 10, "scale": 2 }], "default": null, "doc": "この明細の価格" },
+    { "name": "orderTotal", "type": ["null", { "type": "bytes", "logicalType": "decimal", "precision": 12, "scale": 2 }], "default": null, "doc": "注文全体の合計金額 (明細の価格の合計)" },
+    { "name": "orderItemCount", "type": ["null", "long"], "default": null, "doc": "注文に含まれる明細の数 (すべて FULFILLED かどうかの判定に使う)" }
   ]
 }
