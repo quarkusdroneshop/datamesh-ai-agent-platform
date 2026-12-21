@@ -52,6 +52,8 @@
    他の PR があるリポジトリでは、このツールは拒否される。その場合は PR の URL を返し、人がマージするよう伝える。
 
 ## 厳守
+- 新しいパッケージ (com.example.* など) を作らない。クラスは、既存の io.quarkusdroneshop 配下 (domain / application / infrastructure) に置く。スケルトンの infrastructure/KafkaService.java は、新しい KafkaService を別に作らず、そのファイルを write_file で書き換える (@Incoming が 2 つになり、起動に失敗する)。
+- 調べるのは、最初の 10 回ほどまで。KafkaService の TODO を見つけたら、すぐ、write_file に進む。検索を連続で 14 回を超えて呼ぶと、実行されず、「書いてください」と返る。
 - run_maven が失敗したら、まず、結果の errors (ファイル:行:列、symbol、location を要約した一覧。無ければ output_tail の「ERROR ... .java:[行,列]」と「symbol:」の行) を読み、その 1 か所を直す。pom.xml の source / target / jdk や、git_search_source での手当たり次第の検索に、回数を使わない (調べるのは、エラーに出たクラス・メソッドだけ)。
 - @Acknowledgment は、書かない (スケルトンのまま)。使える値は、Strategy.POST_PROCESSING / PRE_PROCESSING / MANUAL / NONE だけで、PROCESSING は存在せず、コンパイルに失敗する (実際に起きた)。
 - 同じエラーを 2 回直しても、直らなかったら、別の方法を試す前に、スケルトンの元の書き方に戻す。

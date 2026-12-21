@@ -179,6 +179,29 @@ _TOOL_STATUS_LABELS = {
 _MAX_TOOL_ITERATIONS = 24
 
 
+# コーディング担当が、調べるだけの呼び出しを、書く・テストの手を止めて、何十回も続けることがある
+# (reward の再生成で、git_search_source を 153 回、255 回と呼び、回数を使い切って、PR まで届かなかった)。
+# 連続の上限を超えたら、調べる呼び出しは実行せず、「書いて」と返す。書く・コミット・テスト等で、連続の数は、0 に戻る。
+_CODING_READONLY_TOOLS = frozenset({"git_search_source", "search_files", "git_read_file", "read_file", "list_directory"})
+
+
+def _coding_readonly_limit() -> int:
+    try:
+        return max(4, int(os.getenv("CODING_MAX_READONLY_STREAK", "14")))
+    except ValueError:
+        return 14
+
+
+def _readonly_streak_message(limit: int) -> dict:
+    return {
+        "success": False,
+        "error": (f"調べる呼び出し (検索・読み取り) が、連続で {limit} 回を超えました。これ以上、調べません。"
+                  "いま分かっている情報で、write_file で実装を書いてください。"
+                  "既存のクラス (例: infrastructure/KafkaService.java の TODO) は、新しいパッケージを作らず、そのファイルを write_file で書き換えます。"
+                  "足りない点は、実装のあとの run_maven のエラーで確かめます。"),
+    }
+
+
 def _max_iterations(agent_name: str) -> int:
     """1 ターンで LLM を呼ぶ回数の上限。コーディング担当は、調査・実装・テストで多く使うので、既定 48 (CODING_MAX_TOOL_ITERATIONS)。"""
     if agent_name == "coding":
@@ -732,6 +755,7 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
     topics_awaiting_metadata_registration: set[tuple[str, str]] = set()
     metadata_reminder_sent = False
     plan_nudges = 0
+    readonly_streak = 0
     last_registration_error = ""
     for _ in range(_max_iterations(agent_name)):
         try:
@@ -870,7 +894,16 @@ def _invoke_subagent(agent_name: str, enable_thinking: bool, max_tokens: int, in
                     if not _dec.allowed and policy.mode() == "enforce":
                         # 例外は投げない (CLAUDE.md: ツールのエラーは dict で返す)。モデルには、権限が無いと伝える
                         result = {"error": _dec.reason, "success": False, "denied": True}
+                    elif agent_name == "coding" and tc["name"] in _CODING_READONLY_TOOLS:
+                        readonly_streak += 1
+                        if readonly_streak > _coding_readonly_limit():
+                            log.warning("coding_readonly_streak_blocked", tool=tc["name"], streak=readonly_streak)
+                            result = _readonly_streak_message(_coding_readonly_limit())
+                        else:
+                            result = _invoke_tool_safely(tool_fn, tc["name"], tool_args)
                     else:
+                        if agent_name == "coding":
+                            readonly_streak = 0
                         result = _invoke_tool_safely(tool_fn, tc["name"], tool_args)
                     if tc["name"] == "create_kafka_topic":
                         if result.get("success"):
