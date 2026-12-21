@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -149,6 +150,9 @@ class Tools:
     merge_initial: Callable[..., dict]
 
 
+TOTAL_STEPS = 8
+
+
 @dataclass
 class Pipeline:
     tools: Tools
@@ -160,9 +164,16 @@ class Pipeline:
     contracts: dict[str, Any] = field(default_factory=load_contracts)
 
     # ── 補助 ──
-    def _step(self, msg: str) -> None:
+    _started: float = 0.0
+
+    def _step(self, msg: str, no: int | None = None) -> None:
+        """進捗を出す。no を付けると [no/全体] と経過時間を、先頭に付ける (RHDH のタスクのログに、そのまま出る)。"""
+        if not self._started:
+            self._started = time.monotonic()
+        sec = int(time.monotonic() - self._started)
+        head = f"[{no}/{TOTAL_STEPS}] " if no else "    "
         log.info("coding_pipeline.step", step=msg)
-        self.progress(msg)
+        self.progress(f"{head}{msg} ({sec // 60}分{sec % 60:02d}秒)")
 
     def _denied(self, tool: str) -> str | None:
         reason = self.authorize(tool)
@@ -219,7 +230,7 @@ class Pipeline:
     def _verify(self, repo: Path, spec_path: str, files: list[tuple[str, str]], topics: list[str]) -> list[str]:
         """ビルド・テストと、契約・仕様網羅・設定の検査。問題の一覧 (空なら通過)。"""
         problems: list[str] = []
-        self._step("ビルドとテスト (mvn test) を実行しています...")
+        self._step("ビルドとテスト (mvn test) を実行しています", 6)
         mv = self.tools.maven(repo_path=str(repo), goal="test")
         if not mv.get("success"):
             return [f"run_maven が実行できませんでした: {mv.get('error')}"]
@@ -228,6 +239,7 @@ class Pipeline:
             tail = mv.get("output_tail", "")
             problems.append("mvn test が失敗しました。\n" + ("\n".join(f"- {e}" for e in errs) if errs else tail[-2500:]))
             return problems          # ビルドが通るまで、他の検査は、しない
+        self._step("契約の項目名・仕様の網羅・入力設定を検査しています", 7)
         problems += check_contract(files, topics, self.contracts)
         cov = self.tools.check_coverage(spec_path=spec_path, test_dir=str(repo / "src/test/java"))
         if cov.get("success"):
@@ -248,19 +260,21 @@ class Pipeline:
             if d:
                 return f"実装できませんでした。{d}"
 
-        self._step(f"{req.owner}/{req.repo} を取得しています...")
+        self._step(f"リポジトリ {req.owner}/{req.repo} を取得しています", 1)
         c = self.tools.clone(owner=req.owner, repo=req.repo)
         if not c.get("success"):
             return f"実装できませんでした。リポジトリを取得できません: {c.get('error')}"
         repo = Path(c.get("repo_path") or c.get("path"))
 
         branch = f"feature/{req.spec_name}"
+        self._step(f"ブランチ {branch} を作っています", 2)
         b = self.tools.branch(repo_path=str(repo), branch_name=branch)
         if not b.get("success"):
             return f"実装できませんでした。ブランチ {branch} を作れません: {b.get('error')}"
 
         spec_rel = f"specs/{req.spec_name}.yaml"
         spec_path = str(repo / spec_rel)
+        self._step(f"仕様 {spec_rel} を読んでいます", 3)
         sp = self.tools.load_spec(spec_path=spec_path)
         if not sp.get("success"):
             return f"実装できませんでした。仕様を読めません: {sp.get('error')}"
@@ -271,12 +285,15 @@ class Pipeline:
         topics = produced_topics(spec)
 
         system = _PIPELINE_PROMPT.read_text(encoding="utf-8")
+        self._step(
+            "実装の材料を集めています (送信トピックの契約: "
+            + (", ".join(topics) or "なし") + "、受信スキーマ・既存コード)", 4)
         user = self._context(req, repo, self._read(repo, spec_rel), spec)
 
         files: list[tuple[str, str]] = []
         problems: list[str] = []
         for attempt in range(1, self.max_attempts + 1):
-            self._step(f"実装を生成しています ({attempt}/{self.max_attempts} 回目)...")
+            self._step(f"Qwen4 が実装を生成しています ({attempt}/{self.max_attempts} 回目。1〜数分かかります)", 5)
             prompt = user
             if problems:
                 prompt += ("\n\n## 前回の出力の問題 (すべて直して、全ファイルを、もう一度、全文で出力する)\n" + "\n".join(f"- {p}" for p in problems)
@@ -287,12 +304,17 @@ class Pipeline:
                 self.record("coding_pipeline", "error", stage="llm", error=str(e)[:200])
                 return f"実装できませんでした。モデルの呼び出しに失敗しました: {e}"
             files = parse_files(out)
+            self._step(f"生成したファイル {len(files)} 件: " + ", ".join(p.rsplit("/", 1)[-1] for p, _ in files))
             problems = validate_files(files)
             if not problems:
                 err = self._write_all(repo, files)
                 if err:
                     return f"実装できませんでした。{err}"
                 problems = self._verify(repo, spec_path, files, topics)
+            if problems:
+                self._step(f"問題 {len(problems)} 件。モデルに伝えて、やり直します: " + problems[0].splitlines()[0][:120])
+            else:
+                self._step("検査を、すべて通りました")
             self.record("coding_pipeline", "ok" if not problems else "retry", stage="attempt", n=attempt, problems=len(problems))
             if not problems:
                 break
@@ -302,15 +324,16 @@ class Pipeline:
                     "仕様に、出力の項目・完了の条件・入力の対応を、具体的に書くと、通りやすくなります。")
 
         paths = [p for p, _ in files]
-        self._step("コミットしています...")
+        self._step("コミット・push・PR 作成をしています", 8)
+        self._step("コミットしています")
         cm = self.tools.commit(repo_path=str(repo), message=f"feat: {req.spec_name} を実装する (specs/{req.spec_name}.yaml)", files=paths)
         if not cm.get("success"):
             return f"実装できませんでした。コミットに失敗しました: {cm.get('error')}"
-        self._step("push しています...")
+        self._step("push しています")
         ps = self.tools.push(repo_path=str(repo), branch=branch)
         if not ps.get("success"):
             return f"実装できませんでした。push に失敗しました: {ps.get('error')}"
-        self._step("PR を作成しています...")
+        self._step("PR を作成しています")
         body = (f"仕様 `specs/{req.spec_name}.yaml` の実装です。\n\n"
                 "検証 (実装パイプラインが実行): `mvn test` 通過、送信トピックの契約の項目名、仕様の網羅 (PRE/POST に対応するテスト)、入力設定の検査。\n"
                 "変更ファイル:\n" + "\n".join(f"- `{p}`" for p in paths))
@@ -323,7 +346,7 @@ class Pipeline:
             d = self._denied("github_merge_initial_pull_request")
             if d:
                 return reply + f"\n(初期段階のマージは、していません: {d})"
-            self._step("初期段階の PR をマージしています...")
+            self._step("初期段階の PR をマージしています")
             mg = self.tools.merge_initial(owner=req.owner, repo=req.repo, number=number)
             reply += "\nマージしました。" if mg.get("success") else f"\n(マージはできませんでした: {mg.get('error')})"
         self.record("coding_pipeline", "ok", stage="done", pr=url)
