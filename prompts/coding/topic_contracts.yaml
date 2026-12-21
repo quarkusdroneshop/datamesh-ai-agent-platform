@@ -1,0 +1,9 @@
+# 送信トピックごとの、出力 JSON の契約 (下流が読む形)。Coding Agent が、項目名を自分で決めて、下流が読めなくなるのを防ぐ。
+# 実装パイプラインは、(1) この契約を、モデルへの指示に入れ、(2) 生成したコードに、各項目の名前が出ているかを検査する。
+rewards:
+  description: "Web (サイト A) が読む、リワードの付与イベント。"
+  fields:
+    customerName: "付与先の会員 ID (入力の loyaltyMemberId の値)"
+    orderId: "注文 ID"
+    rewardAmount: "付与するポイント (数値)"
+  note: "上の 3 項目だけ。memberId / points / loyaltyMemberId / orderTotal 等を足さない (Web は未知の項目で、読み込みに失敗する)。"

@@ -1532,6 +1532,20 @@ def planning_agent_node(state: AgentState) -> dict:
 
 
 def coding_agent_node(state: AgentState) -> dict:
+    # ウィザードからの実装依頼は、固定手順のパイプラインで実行する (モデルに、手順の管理を任せない)
+    last_human = next((m for m in reversed(state.get("messages") or []) if isinstance(m, HumanMessage)), None)
+    if last_human is not None and isinstance(last_human.content, str):
+        from agent.orchestrator import coding_pipeline
+        reply = coding_pipeline.run_if_wizard_request(last_human.content)
+        if reply is not None:
+            return {
+                "messages": [AIMessage(content=reply)],
+                "active_agent": "coding",
+                "requires_approval": False,
+                "approval_action": "",
+                "agent_output": {"messages": [reply]},
+                "token_usage": 0,
+            }
     return _approval_agent_node("coding", state)
 
 
