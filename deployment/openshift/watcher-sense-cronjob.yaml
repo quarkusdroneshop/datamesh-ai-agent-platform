@@ -1,0 +1,63 @@
+# 軽い巡回 (sense): A/B/C サイトの k8s (Route・Deployment) と Apicurio のスキーマ一覧を読み、Console に送る。
+# LLM・GPU・AI チャットへの報告はしない (重い処理は既存の datamesh-watcher が担う)。
+# 適用: oc apply -f deployment/openshift/watcher-sense-cronjob.yaml -n ai-agent-platform
+# 前提:
+#   1. イメージ ai-agent-orchestrator:dev に、WATCHER_MODE=sense を含む agent/watcher/watcher.py が入っていること。
+#   2. 各サイトの Apicurio の URL を、git に書かず ConfigMap に入れておくこと:
+#        oc create configmap watcher-sense-config -n ai-agent-platform \
+#          --from-literal=ASITE_REGISTRY_URL=<URL> --from-literal=BSITE_REGISTRY_URL=<URL> --from-literal=CSITE_REGISTRY_URL=<URL>
+#      (キーが無いサイトは、スキーマの巡回だけ飛ばす。k8s の巡回は続く)
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: datamesh-watcher-sense
+  namespace: ai-agent-platform
+  labels: {app: datamesh-watcher-sense}
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid          # 前の実行が終わっていなければ、次は飛ばす
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5          # 失敗の跡 (ログ) を、後から見られるように多めに残す
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 120
+      template:
+        metadata:
+          labels: {app: datamesh-watcher-sense}
+        spec:
+          serviceAccountName: ai-agent-sa
+          restartPolicy: Never
+          containers:
+            - name: watcher
+              image: image-registry.openshift-image-registry.svc:5000/ai-agent-platform/ai-agent-orchestrator:dev
+              imagePullPolicy: Always
+              command: ["python", "-m", "agent.watcher.watcher"]
+              resources:
+                requests: {cpu: 50m, memory: 128Mi}
+                limits: {memory: 256Mi}
+              env:
+                - {name: WATCHER_MODE, value: sense}
+                - {name: DATAMESH_CONSOLE_URL, value: "http://datamesh-console.datamesh-console.svc.cluster.local:8080"}
+                - name: DATAMESH_CONSOLE_TOKEN
+                  valueFrom: {secretKeyRef: {name: ai-agent-console-token, key: token}}
+                - name: ASITE_K8S_API_SERVER
+                  valueFrom: {secretKeyRef: {name: asite-k8s-view-token, key: api-server}}
+                - name: ASITE_K8S_TOKEN
+                  valueFrom: {secretKeyRef: {name: asite-k8s-view-token, key: token}}
+                - name: BSITE_K8S_API_SERVER
+                  valueFrom: {secretKeyRef: {name: bsite-k8s-view-token, key: api-server}}
+                - name: BSITE_K8S_TOKEN
+                  valueFrom: {secretKeyRef: {name: bsite-k8s-view-token, key: token}}
+                - name: CSITE_K8S_API_SERVER
+                  valueFrom: {secretKeyRef: {name: csite-k8s-view-token, key: api-server}}
+                - name: CSITE_K8S_TOKEN
+                  valueFrom: {secretKeyRef: {name: csite-k8s-view-token, key: token}}
+                # Apicurio Registry (各サイトの公開 Route)。URL は git に書かず、ConfigMap watcher-sense-config から読む (作り方は上の「前提」)
+                - name: ASITE_REGISTRY_URL
+                  valueFrom: {configMapKeyRef: {name: watcher-sense-config, key: ASITE_REGISTRY_URL, optional: true}}
+                - name: BSITE_REGISTRY_URL
+                  valueFrom: {configMapKeyRef: {name: watcher-sense-config, key: BSITE_REGISTRY_URL, optional: true}}
+                - name: CSITE_REGISTRY_URL
+                  valueFrom: {configMapKeyRef: {name: watcher-sense-config, key: CSITE_REGISTRY_URL, optional: true}}
