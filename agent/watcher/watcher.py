@@ -48,7 +48,7 @@ def log(msg: str) -> None:
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
-def snapshot_site(site: str) -> dict | None:
+def snapshot_site(site: str, light: bool = False) -> dict | None:
     ok, routes = _site_api_get(site, f"/apis/route.openshift.io/v1/namespaces/{NAMESPACE}/routes")
     if not ok:
         log(f"{site}: Route 取得失敗: {routes}")
@@ -68,6 +68,8 @@ def snapshot_site(site: str) -> dict | None:
             for i in deps.get("items", [])
         ],
     }
+    if light:                   # 軽い巡回 (sense) は、表示用の重い情報 (Connector・PostgreSQL・Lakekeeper) を取らない・送らない。
+        return snap             # 送ると、15 分ごとの巡回が入れた情報 (テーブル一覧など) を、毎分空で上書きしてしまう
     conns = _connectors(site)
     if conns is not None:       # Strimzi KafkaConnector を持たないサイト (読めない/無い) は送らない
         snap["connectors"] = conns
@@ -1081,7 +1083,7 @@ def sense_main() -> int:
         return 1
     ok = 0
     for site, letter in SITES.items():
-        snap = snapshot_site(site)
+        snap = snapshot_site(site, light=True)
         if snap is not None:
             try:
                 post("/api/watch/k8s", snap)

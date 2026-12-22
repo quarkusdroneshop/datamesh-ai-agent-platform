@@ -42,13 +42,15 @@ def test_snapshot_registry_returns_none_when_unset_or_failing(monkeypatch):
 
 def test_sense_posts_k8s_and_registry_per_site_without_llm_or_chat(monkeypatch):
     posts = []
-    monkeypatch.setattr(W, "snapshot_site", lambda s: {"routes": [], "deployments": []})
+    seen = []
+    monkeypatch.setattr(W, "snapshot_site", lambda s, light=False: (seen.append(light), {"routes": [], "deployments": []})[1])
     monkeypatch.setattr(W, "snapshot_registry", lambda s: {"a": "1"} if s != "bsite" else None)
     monkeypatch.setattr(W, "post", lambda path, body: posts.append((path, body)) or {})
     monkeypatch.setattr(W, "report_to_chat", lambda *a, **k: pytest.fail("sense は AI チャットに報告しない"))
     monkeypatch.setattr(W, "enrich_with_llm", lambda *a, **k: pytest.fail("sense は LLM を使わない"))
     monkeypatch.setenv("WATCHER_MODE", "sense")
     assert W.main() == 0
+    assert seen == [True, True, True]                # sense は軽い取得 (light=True) だけ使う
     assert [p for p, _ in posts].count("/api/watch/k8s") == 3
     regs = [b for p, b in posts if p == "/api/watch/registry"]
     assert [b["site"] for b in regs] == ["A", "C"] and regs[0]["artifacts"] == {"a": "1"}      # 取れなかった B は送らない
@@ -58,6 +60,18 @@ def test_sense_fails_without_token_and_when_every_site_fails(monkeypatch):
     monkeypatch.setattr(W, "TOKEN", "")
     assert W.sense_main() == 1
     monkeypatch.setattr(W, "TOKEN", "t")
-    monkeypatch.setattr(W, "snapshot_site", lambda s: None)
+    monkeypatch.setattr(W, "snapshot_site", lambda s, light=False: None)
     monkeypatch.setattr(W, "snapshot_registry", lambda s: None)
     assert W.sense_main() == 1
+
+
+def test_light_snapshot_skips_heavy_display_data(monkeypatch):
+    monkeypatch.setattr(W, "_site_api_get", lambda site, path: (True, {"items": []}))
+    for f in ("_connectors", "_postgres", "_lakekeeper"):
+        monkeypatch.setattr(W, f, lambda site, _f=f: pytest.fail(_f + " は軽い取得では呼ばない"))
+    snap = W.snapshot_site("asite", light=True)
+    assert set(snap) == {"site", "routes", "deployments"}
+    monkeypatch.setattr(W, "_connectors", lambda site: [{"name": "c"}])
+    monkeypatch.setattr(W, "_postgres", lambda site: [{"name": "p"}])
+    monkeypatch.setattr(W, "_lakekeeper", lambda site: [{"name": "l"}])
+    assert {"connectors", "postgres", "lakekeeper"} <= set(W.snapshot_site("asite"))      # 既定 (重い) 取得は、従来どおり
