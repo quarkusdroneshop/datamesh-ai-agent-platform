@@ -29,8 +29,8 @@ def log(msg: str) -> None:
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
-def mint(issuer: str, secret: str) -> tuple[str, int]:
-    """client_credentials でアクセストークンを取り、aud と有効期間を確かめる。 (トークン, 残り秒) を返す。"""
+def mint(issuer: str, secret: str) -> tuple[str, int, str]:
+    """client_credentials でアクセストークンを取り、aud と有効期間を確かめる。 (トークン, 残り秒, sub) を返す。"""
     r = httpx.post(issuer.rstrip("/") + "/protocol/openid-connect/token", timeout=20,
                    data={"grant_type": "client_credentials", "client_id": CLIENT_ID, "client_secret": secret,
                          "scope": "openid"})   # Trino は userinfo で検証するので、openid スコープが要る
@@ -45,7 +45,7 @@ def mint(issuer: str, secret: str) -> tuple[str, int]:
     life = int(claims["exp"] - time.time())
     if life < MIN_LIFE:
         raise ValueError(f"トークンの残りが短すぎます ({life} 秒。クライアントの Access Token Lifespan を確認)")
-    return token, life
+    return token, life, str(claims.get("sub") or "")
 
 
 def trino_accepts(hostport: str, token: str) -> bool:
@@ -55,7 +55,7 @@ def trino_accepts(hostport: str, token: str) -> bool:
     return r.status_code == 200
 
 
-def om_patch(site: str, hostport: str, token: str) -> None:
+def om_patch(site: str, hostport: str, token: str, username: str) -> None:
     """データベースサービス dataproducts-trino-<site> の接続を、HTTPS + JWT にする。"""
     base = os.environ["OPENMETADATA_HOST"].rstrip("/")
     if base.endswith("/api"):                       # ConfigMap の値は /api まで含む。以降の API パスは /api/v1/... で書く
@@ -64,7 +64,9 @@ def om_patch(site: str, hostport: str, token: str) -> None:
     name = f"dataproducts-trino-{site}"
     svc = httpx.get(f"{base}/api/v1/services/databaseServices/name/{urllib.parse.quote(name)}", headers=headers, timeout=30)
     svc.raise_for_status()
+    # Trino が認証したユーザーは、トークンの sub (サービスアカウント)。接続の username が違うと、なりすましとして拒否される。
     ops = [
+        {"op": "add", "path": "/connection/config/username", "value": username},
         {"op": "add", "path": "/connection/config/hostPort", "value": hostport},
         {"op": "add", "path": "/connection/config/authType", "value": {"jwt": token}},
         {"op": "add", "path": "/connection/config/connectionArguments", "value": {"http_scheme": "https"}},
@@ -81,11 +83,13 @@ def refresh_site(site: str) -> bool:
         log(f"{site}: 設定がありません (飛ばします)")
         return True
     try:
-        token, life = mint(issuer, secret)
+        token, life, sub = mint(issuer, secret)
+        if not sub:
+            raise ValueError("トークンに sub がありません")
         if not trino_accepts(hostport, token):
             log(f"{site}: Trino がトークンを受け入れません。OpenMetadata は更新しません")
             return False
-        om_patch(site, hostport, token)
+        om_patch(site, hostport, token, sub)
     except Exception as e:  # noqa: BLE001
         log(f"{site}: 失敗: {type(e).__name__}: {str(e)[:160]}")      # 例外の文面にトークンは含まれない
         return False

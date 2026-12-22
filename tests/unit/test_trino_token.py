@@ -8,9 +8,9 @@ import pytest
 T = importlib.import_module("agent.watcher.trino_token")
 
 
-def jwt(aud, life=86400):
+def jwt(aud, life=86400, sub="svc-sub-1"):
     b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
-    return ".".join([b({"alg": "none"}), b({"aud": aud, "exp": int(time.time()) + life, "iat": int(time.time())}), "sig"])
+    return ".".join([b({"alg": "none"}), b({"aud": aud, "sub": sub, "exp": int(time.time()) + life, "iat": int(time.time())}), "sig"])
 
 
 class R:
@@ -49,8 +49,8 @@ def test_mint_requests_openid_scope(monkeypatch):
 
 def test_mint_requires_audience_and_minimum_life(monkeypatch):
     monkeypatch.setattr(T.httpx, "post", lambda *a, **k: R({"access_token": jwt(["trino-coordinator", "account"])}))
-    tok, life = T.mint("https://kc/realms/sso", "x")
-    assert life > 80000
+    tok, life, sub = T.mint("https://kc/realms/sso", "x")
+    assert life > 80000 and sub == "svc-sub-1"
     monkeypatch.setattr(T.httpx, "post", lambda *a, **k: R({"access_token": jwt("account")}))
     with pytest.raises(ValueError, match="aud"): T.mint("https://kc/realms/sso", "x")
     monkeypatch.setattr(T.httpx, "post", lambda *a, **k: R({"access_token": jwt("trino-coordinator", life=300)}))
@@ -68,6 +68,7 @@ def test_refresh_patches_openmetadata_only_after_trino_accepts(monkeypatch):
     assert url.endswith("/databaseServices/svc-id") and ctype == "application/json-patch+json"
     paths = {o["path"]: o["value"] for o in ops}
     assert paths["/connection/config/hostPort"] == "trino.example:443"
+    assert paths["/connection/config/username"] == "svc-sub-1"      # Trino が認証したユーザー (sub) に合わせる
     assert "jwt" in paths["/connection/config/authType"] and paths["/connection/config/connectionArguments"] == {"http_scheme": "https"}
 
 
