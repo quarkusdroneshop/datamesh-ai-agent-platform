@@ -1,0 +1,91 @@
+import base64
+import importlib
+import json
+import time
+
+import pytest
+
+T = importlib.import_module("agent.watcher.trino_token")
+
+
+def jwt(aud, life=86400):
+    b = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+    return ".".join([b({"alg": "none"}), b({"aud": aud, "exp": int(time.time()) + life, "iat": int(time.time())}), "sig"])
+
+
+class R:
+    def __init__(self, body=None, code=200):
+        self._b, self.status_code = body, code
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError("http %s" % self.status_code)
+
+    def json(self):
+        return self._b
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    monkeypatch.setenv("OPENMETADATA_HOST", "http://om:8585")
+    monkeypatch.setenv("OPENMETADATA_JWT_TOKEN", "omtok")
+    for p in ("ASITE", "BSITE", "CSITE"):
+        for k in ("ISSUER", "HOSTPORT", "CLIENT_SECRET"):
+            monkeypatch.delenv(f"{p}_{k}", raising=False)
+
+
+def site_env(monkeypatch, p="ASITE"):
+    monkeypatch.setenv(f"{p}_ISSUER", "https://kc/realms/sso")
+    monkeypatch.setenv(f"{p}_HOSTPORT", "trino.example:443")
+    monkeypatch.setenv(f"{p}_CLIENT_SECRET", "s3cret")
+
+
+def test_mint_requires_audience_and_minimum_life(monkeypatch):
+    monkeypatch.setattr(T.httpx, "post", lambda *a, **k: R({"access_token": jwt(["trino-coordinator", "account"])}))
+    tok, life = T.mint("https://kc/realms/sso", "x")
+    assert life > 80000
+    monkeypatch.setattr(T.httpx, "post", lambda *a, **k: R({"access_token": jwt("account")}))
+    with pytest.raises(ValueError, match="aud"): T.mint("https://kc/realms/sso", "x")
+    monkeypatch.setattr(T.httpx, "post", lambda *a, **k: R({"access_token": jwt("trino-coordinator", life=300)}))
+    with pytest.raises(ValueError, match="短すぎ"): T.mint("https://kc/realms/sso", "x")
+
+
+def test_refresh_patches_openmetadata_only_after_trino_accepts(monkeypatch):
+    site_env(monkeypatch)
+    calls = []
+    monkeypatch.setattr(T.httpx, "post", lambda url, **k: R({"access_token": jwt("trino-coordinator")}) if "openid-connect" in url else R(code=200))
+    monkeypatch.setattr(T.httpx, "get", lambda url, **k: R({"id": "svc-id"}))
+    monkeypatch.setattr(T.httpx, "patch", lambda url, **k: calls.append((url, json.loads(k["content"]), k["headers"]["Content-Type"])) or R())
+    assert T.refresh_site("asite") is True
+    url, ops, ctype = calls[0]
+    assert url.endswith("/databaseServices/svc-id") and ctype == "application/json-patch+json"
+    paths = {o["path"]: o["value"] for o in ops}
+    assert paths["/connection/config/hostPort"] == "trino.example:443"
+    assert "jwt" in paths["/connection/config/authType"] and paths["/connection/config/connectionArguments"] == {"http_scheme": "https"}
+
+
+def test_refresh_does_not_touch_openmetadata_when_trino_rejects(monkeypatch):
+    site_env(monkeypatch)
+    monkeypatch.setattr(T.httpx, "post", lambda url, **k: R({"access_token": jwt("trino-coordinator")}) if "openid-connect" in url else R(code=401))
+    monkeypatch.setattr(T.httpx, "patch", lambda *a, **k: pytest.fail("Trino が拒否したのに OpenMetadata を更新した"))
+    assert T.refresh_site("asite") is False
+
+
+def test_unconfigured_sites_are_skipped_and_failures_set_exit_code(monkeypatch):
+    assert T.refresh_site("bsite") is True                                  # 設定がなければ飛ばす (成功扱い)
+    site_env(monkeypatch)
+    monkeypatch.setattr(T.httpx, "post", lambda *a, **k: R(code=503))
+    assert T.main() == 1
+    monkeypatch.delenv("ASITE_CLIENT_SECRET")
+    assert T.main() == 0
+
+
+def test_secrets_and_tokens_never_appear_in_logs(monkeypatch, capsys):
+    site_env(monkeypatch)
+    tok = jwt("trino-coordinator")
+    monkeypatch.setattr(T.httpx, "post", lambda url, **k: R({"access_token": tok}) if "openid-connect" in url else R(code=200))
+    monkeypatch.setattr(T.httpx, "get", lambda url, **k: R({"id": "i"}))
+    monkeypatch.setattr(T.httpx, "patch", lambda *a, **k: R())
+    T.main()
+    out = capsys.readouterr().out
+    assert "s3cret" not in out and tok not in out and "omtok" not in out
