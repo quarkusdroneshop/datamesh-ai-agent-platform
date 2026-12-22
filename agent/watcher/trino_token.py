@@ -32,7 +32,8 @@ def log(msg: str) -> None:
 def mint(issuer: str, secret: str) -> tuple[str, int]:
     """client_credentials でアクセストークンを取り、aud と有効期間を確かめる。 (トークン, 残り秒) を返す。"""
     r = httpx.post(issuer.rstrip("/") + "/protocol/openid-connect/token", timeout=20,
-                   data={"grant_type": "client_credentials", "client_id": CLIENT_ID, "client_secret": secret})
+                   data={"grant_type": "client_credentials", "client_id": CLIENT_ID, "client_secret": secret,
+                         "scope": "openid"})   # Trino は userinfo で検証するので、openid スコープが要る
     r.raise_for_status()
     token = r.json()["access_token"]
     p = token.split(".")[1]

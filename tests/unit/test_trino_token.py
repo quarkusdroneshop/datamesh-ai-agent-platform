@@ -40,6 +40,13 @@ def site_env(monkeypatch, p="ASITE"):
     monkeypatch.setenv(f"{p}_CLIENT_SECRET", "s3cret")
 
 
+def test_mint_requests_openid_scope(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(T.httpx, "post", lambda url, **k: seen.update(k["data"]) or R({"access_token": jwt("trino-coordinator")}))
+    T.mint("https://kc/realms/sso", "x")
+    assert seen["scope"] == "openid" and seen["grant_type"] == "client_credentials"
+
+
 def test_mint_requires_audience_and_minimum_life(monkeypatch):
     monkeypatch.setattr(T.httpx, "post", lambda *a, **k: R({"access_token": jwt(["trino-coordinator", "account"])}))
     tok, life = T.mint("https://kc/realms/sso", "x")
