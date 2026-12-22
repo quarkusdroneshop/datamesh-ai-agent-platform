@@ -1128,7 +1128,11 @@ def enrich_main() -> int:
             log(f"{site}: Console への送信に失敗: {e}")
             results.append(f"{site}: 送信失敗 ({str(e)[:80]})")
     if os.getenv("WATCHER_USE_LLM", "0") == "1":
-        enrich_with_llm()
+        try:
+            enrich_with_llm()
+        except Exception as e:  # noqa: BLE001      # console の再起動中などに当たっても、巡回の本体 (表示用データの送信) は済んでいる。ジョブは失敗にしない
+            log(f"LLM での補強に失敗 (無視): {type(e).__name__}: {str(e)[:120]}")
+            results.append(f"LLM での補強に失敗: {type(e).__name__}")
     results += gpu_summary()
     report_to_chat(results, failed=sent == 0, titles=open_proposal_titles())
     return 0 if sent else 1

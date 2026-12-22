@@ -128,3 +128,17 @@ def test_enrich_posts_display_only_runs_llm_and_reports(monkeypatch):
     assert W.main() == 0
     assert [b["site"] for _, b in posts] == ["A", "C"] and all("routes" not in b and "deployments" not in b for _, b in posts)
     assert calls == ["llm", ("chat", False)]
+
+
+def test_enrich_survives_llm_step_failure(monkeypatch):
+    seen = []
+    monkeypatch.setattr(W, "reap_expired", lambda: None)
+    monkeypatch.setattr(W, "snapshot_display", lambda s: {"site": W.SITES[s], "postgres": [{"name": "p"}]})
+    monkeypatch.setattr(W, "post", lambda path, body: {})
+    monkeypatch.setattr(W, "enrich_with_llm", lambda: (_ for _ in ()).throw(httpx.ConnectError("console down")))
+    monkeypatch.setattr(W, "gpu_summary", lambda: [])
+    monkeypatch.setattr(W, "open_proposal_titles", lambda: [])
+    monkeypatch.setattr(W, "report_to_chat", lambda res, **k: seen.append((res, k.get("failed"))))
+    monkeypatch.setenv("WATCHER_USE_LLM", "1")
+    assert W.enrich_main() == 0                                       # 送信は済んでいるので、ジョブは成功
+    assert any("LLM での補強に失敗" in r for r in seen[0][0]) and seen[0][1] is False
