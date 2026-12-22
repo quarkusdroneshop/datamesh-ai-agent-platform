@@ -1,0 +1,63 @@
+import importlib
+
+import httpx
+import pytest
+
+W = importlib.import_module("agent.watcher.watcher")
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    monkeypatch.setattr(W, "TOKEN", "t")
+    monkeypatch.setattr(W, "CONSOLE", "http://console")
+
+
+class _Resp:
+    def __init__(self, body, code=200):
+        self._b, self.status_code = body, code
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise httpx.HTTPStatusError("x", request=httpx.Request("GET", "http://x"), response=self)
+
+    def json(self):
+        return self._b
+
+
+def test_snapshot_registry_maps_id_to_modified(monkeypatch):
+    monkeypatch.setenv("ASITE_REGISTRY_URL", "http://reg/")
+    seen = []
+    monkeypatch.setattr(W.httpx, "get", lambda url, **k: (seen.append(url), _Resp({"artifacts": [{"id": "orders-in-value", "modifiedOn": "2026-12-22T00:00:00Z"}, {"id": "x", "modifiedBy": "u"}]}))[1])
+    assert W.snapshot_registry("asite") == {"orders-in-value": "2026-12-22T00:00:00Z", "x": "u"}
+    assert seen[0].startswith("http://reg/apis/registry/v2/search/artifacts")
+
+
+def test_snapshot_registry_returns_none_when_unset_or_failing(monkeypatch):
+    monkeypatch.delenv("BSITE_REGISTRY_URL", raising=False)
+    assert W.snapshot_registry("bsite") is None
+    monkeypatch.setenv("CSITE_REGISTRY_URL", "http://reg")
+    monkeypatch.setattr(W.httpx, "get", lambda *a, **k: _Resp({}, 503))
+    assert W.snapshot_registry("csite") is None
+
+
+def test_sense_posts_k8s_and_registry_per_site_without_llm_or_chat(monkeypatch):
+    posts = []
+    monkeypatch.setattr(W, "snapshot_site", lambda s: {"routes": [], "deployments": []})
+    monkeypatch.setattr(W, "snapshot_registry", lambda s: {"a": "1"} if s != "bsite" else None)
+    monkeypatch.setattr(W, "post", lambda path, body: posts.append((path, body)) or {})
+    monkeypatch.setattr(W, "report_to_chat", lambda *a, **k: pytest.fail("sense は AI チャットに報告しない"))
+    monkeypatch.setattr(W, "enrich_with_llm", lambda *a, **k: pytest.fail("sense は LLM を使わない"))
+    monkeypatch.setenv("WATCHER_MODE", "sense")
+    assert W.main() == 0
+    assert [p for p, _ in posts].count("/api/watch/k8s") == 3
+    regs = [b for p, b in posts if p == "/api/watch/registry"]
+    assert [b["site"] for b in regs] == ["A", "C"] and regs[0]["artifacts"] == {"a": "1"}      # 取れなかった B は送らない
+
+
+def test_sense_fails_without_token_and_when_every_site_fails(monkeypatch):
+    monkeypatch.setattr(W, "TOKEN", "")
+    assert W.sense_main() == 1
+    monkeypatch.setattr(W, "TOKEN", "t")
+    monkeypatch.setattr(W, "snapshot_site", lambda s: None)
+    monkeypatch.setattr(W, "snapshot_registry", lambda s: None)
+    assert W.sense_main() == 1

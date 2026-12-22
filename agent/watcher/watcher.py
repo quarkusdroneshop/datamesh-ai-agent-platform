@@ -1060,7 +1060,47 @@ def reap_expired() -> None:
             log(f"停止に失敗 (手動で確認してください。課金が続きます): {out}")
 
 
+def snapshot_registry(site: str) -> dict | None:
+    """サイトの Apicurio Registry のスキーマ一覧 ({artifactId: 更新時刻}) を読む。URL は <ASITE|BSITE|CSITE>_REGISTRY_URL。未設定・取得失敗は None。"""
+    url = os.getenv(f"{site.upper()}_REGISTRY_URL", "").rstrip("/")
+    if not url:
+        return None
+    try:
+        r = httpx.get(url + "/apis/registry/v2/search/artifacts?limit=500&orderby=name", timeout=10)
+        r.raise_for_status()
+        return {a["id"]: str(a.get("modifiedOn") or a.get("modifiedBy") or "") for a in r.json().get("artifacts", [])}
+    except Exception as e:  # noqa: BLE001
+        log(f"{site}: Apicurio の取得失敗: {str(e)[:80]}")
+        return None
+
+
+def sense_main() -> int:
+    """軽い巡回 (LLM・GPU を使わない)。k8s と Apicurio のスキーマを読んで Console に送る。AI チャットへの報告はしない (毎分走るため)。"""
+    if not TOKEN:
+        log("DATAMESH_CONSOLE_TOKEN が未設定です")
+        return 1
+    ok = 0
+    for site, letter in SITES.items():
+        snap = snapshot_site(site)
+        if snap is not None:
+            try:
+                post("/api/watch/k8s", snap)
+                ok += 1
+            except Exception as e:  # noqa: BLE001
+                log(f"{site}: Console への送信に失敗 (k8s): {e}")
+        arts = snapshot_registry(site)
+        if arts is not None:
+            try:
+                post("/api/watch/registry", {"site": letter, "artifacts": arts})
+            except Exception as e:  # noqa: BLE001
+                log(f"{site}: Console への送信に失敗 (registry): {e}")
+    log(f"sense: k8s {ok}/{len(SITES)} サイト")
+    return 0 if ok else 1
+
+
 def main() -> int:
+    if os.getenv("WATCHER_MODE") == "sense":
+        return sense_main()
     if os.getenv("WATCHER_MODE") == "ensure":
         rc = ensure_main()
         lines = gpu_summary()
