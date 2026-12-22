@@ -1,4 +1,4 @@
-"""OpenMetadata の Trino 接続のトークンを更新する (CronJob 用。12 時間ごと)。
+"""OpenMetadata の Trino 接続のトークンを更新する (CronJob 用。6 時間ごと)。
 
 各サイトの Trino は、Keycloak の OAuth2 で守られている。OpenMetadata のコネクタは、OAuth2 を話せないので、
 Keycloak のクライアント openmetadata-trino (client_credentials) で取ったアクセストークンを、JWT として接続に設定する。
