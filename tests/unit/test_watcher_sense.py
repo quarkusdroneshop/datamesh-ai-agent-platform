@@ -100,3 +100,31 @@ def test_snapshot_topics_none_when_unset_failing_or_empty(monkeypatch):
         def list_topics(self, timeout): raise RuntimeError("down")
     monkeypatch.setitem(sys.modules, "confluent_kafka", types.SimpleNamespace(Consumer=Bad))
     assert W.snapshot_topics("asite") is None
+
+
+def test_snapshot_display_has_no_routes_or_deployments(monkeypatch):
+    monkeypatch.setattr(W, "_connectors", lambda s: [{"name": "c"}])
+    monkeypatch.setattr(W, "_postgres", lambda s: None)
+    monkeypatch.setattr(W, "_lakekeeper", lambda s: [{"name": "l"}])
+    snap = W.snapshot_display("asite")
+    assert snap == {"site": "A", "connectors": [{"name": "c"}], "lakekeeper": [{"name": "l"}]}
+    monkeypatch.setattr(W, "_connectors", lambda s: None)
+    monkeypatch.setattr(W, "_lakekeeper", lambda s: None)
+    assert W.snapshot_display("asite") is None
+
+
+def test_enrich_posts_display_only_runs_llm_and_reports(monkeypatch):
+    posts, calls = [], []
+    monkeypatch.setattr(W, "reap_expired", lambda: None)
+    monkeypatch.setattr(W, "snapshot_display", lambda s: {"site": W.SITES[s], "postgres": [{"name": "p"}]} if s != "bsite" else None)
+    monkeypatch.setattr(W, "snapshot_site", lambda *a, **k: pytest.fail("enrich は k8s の差分用の取得をしない"))
+    monkeypatch.setattr(W, "post", lambda path, body: posts.append((path, body)) or {})
+    monkeypatch.setattr(W, "enrich_with_llm", lambda: calls.append("llm"))
+    monkeypatch.setattr(W, "gpu_summary", lambda: [])
+    monkeypatch.setattr(W, "open_proposal_titles", lambda: [])
+    monkeypatch.setattr(W, "report_to_chat", lambda res, **k: calls.append(("chat", k.get("failed"))))
+    monkeypatch.setenv("WATCHER_USE_LLM", "1")
+    monkeypatch.setenv("WATCHER_MODE", "enrich")
+    assert W.main() == 0
+    assert [b["site"] for _, b in posts] == ["A", "C"] and all("routes" not in b and "deployments" not in b for _, b in posts)
+    assert calls == ["llm", ("chat", False)]

@@ -1094,6 +1094,46 @@ def snapshot_topics(site: str) -> list[str] | None:
     return names or None
 
 
+def snapshot_display(site: str) -> dict | None:
+    """表示用データ (Connector・PostgreSQL・Lakekeeper) だけ。routes・deployments は含めない (k8s の巡回は sense が行う)。
+    どれも取れないときは None。"""
+    snap: dict = {"site": SITES[site]}
+    for key, fn in (("connectors", _connectors), ("postgres", _postgres), ("lakekeeper", _lakekeeper)):
+        v = fn(site)
+        if v is not None:
+            snap[key] = v
+    return snap if len(snap) > 1 else None
+
+
+def enrich_main() -> int:
+    """重い巡回 (15 分ごと想定)。表示用データを送り、LLM で提案を補い、AI チャットに報告する。k8s の差分は取らない (sense の役目)。"""
+    reap_expired()
+    if not TOKEN:
+        log("DATAMESH_CONSOLE_TOKEN が未設定です")
+        return 1
+    sent = 0
+    results: list[str] = []
+    for site in SITES:
+        snap = snapshot_display(site)
+        if snap is None:
+            results.append(f"{site}: 表示用データなし (取得失敗または対象なし)")
+            continue
+        try:
+            post("/api/watch/k8s", snap)
+            parts = [f"{k}={len(snap[k])}" for k in ("connectors", "postgres", "lakekeeper") if k in snap]
+            log(f"{site}: {' '.join(parts)} を送信")
+            results.append(f"{site}: {' '.join(parts)}")
+            sent += 1
+        except Exception as e:  # noqa: BLE001
+            log(f"{site}: Console への送信に失敗: {e}")
+            results.append(f"{site}: 送信失敗 ({str(e)[:80]})")
+    if os.getenv("WATCHER_USE_LLM", "0") == "1":
+        enrich_with_llm()
+    results += gpu_summary()
+    report_to_chat(results, failed=sent == 0, titles=open_proposal_titles())
+    return 0 if sent else 1
+
+
 def sense_main() -> int:
     """軽い巡回 (LLM・GPU を使わない)。k8s と Apicurio のスキーマを読んで Console に送る。AI チャットへの報告はしない (毎分走るため)。"""
     if not TOKEN:
@@ -1127,6 +1167,8 @@ def sense_main() -> int:
 def main() -> int:
     if os.getenv("WATCHER_MODE") == "sense":
         return sense_main()
+    if os.getenv("WATCHER_MODE") == "enrich":
+        return enrich_main()
     if os.getenv("WATCHER_MODE") == "ensure":
         rc = ensure_main()
         lines = gpu_summary()
