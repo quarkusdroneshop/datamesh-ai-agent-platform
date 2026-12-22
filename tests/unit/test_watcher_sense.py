@@ -45,6 +45,7 @@ def test_sense_posts_k8s_and_registry_per_site_without_llm_or_chat(monkeypatch):
     seen = []
     monkeypatch.setattr(W, "snapshot_site", lambda s, light=False: (seen.append(light), {"routes": [], "deployments": []})[1])
     monkeypatch.setattr(W, "snapshot_registry", lambda s: {"a": "1"} if s != "bsite" else None)
+    monkeypatch.setattr(W, "snapshot_topics", lambda s: ["t1", "t2"] if s == "asite" else None)
     monkeypatch.setattr(W, "post", lambda path, body: posts.append((path, body)) or {})
     monkeypatch.setattr(W, "report_to_chat", lambda *a, **k: pytest.fail("sense は AI チャットに報告しない"))
     monkeypatch.setattr(W, "enrich_with_llm", lambda *a, **k: pytest.fail("sense は LLM を使わない"))
@@ -53,6 +54,8 @@ def test_sense_posts_k8s_and_registry_per_site_without_llm_or_chat(monkeypatch):
     assert seen == [True, True, True]                # sense は軽い取得 (light=True) だけ使う
     assert [p for p, _ in posts].count("/api/watch/k8s") == 3
     regs = [b for p, b in posts if p == "/api/watch/registry"]
+    tops = [b for p, b in posts if p == "/api/watch/topics"]
+    assert tops == [{"site": "A", "topics": ["t1", "t2"]}]           # 取れなかったサイトは送らない
     assert [b["site"] for b in regs] == ["A", "C"] and regs[0]["artifacts"] == {"a": "1"}      # 取れなかった B は送らない
 
 
@@ -75,3 +78,25 @@ def test_light_snapshot_skips_heavy_display_data(monkeypatch):
     monkeypatch.setattr(W, "_postgres", lambda site: [{"name": "p"}])
     monkeypatch.setattr(W, "_lakekeeper", lambda site: [{"name": "l"}])
     assert {"connectors", "postgres", "lakekeeper"} <= set(W.snapshot_site("asite"))      # 既定 (重い) 取得は、従来どおり
+
+
+def test_snapshot_topics_none_when_unset_failing_or_empty(monkeypatch):
+    import sys, types
+    monkeypatch.delenv("ASITE_KAFKA_BOOTSTRAP", raising=False)
+    assert W.snapshot_topics("asite") is None
+    monkeypatch.setenv("ASITE_KAFKA_BOOTSTRAP", "h:9094")
+
+    class C:
+        topics = {}
+        def __init__(self, conf): pass
+        def list_topics(self, timeout): return types.SimpleNamespace(topics=C.topics)
+        def close(self): pass
+    monkeypatch.setitem(sys.modules, "confluent_kafka", types.SimpleNamespace(Consumer=C))
+    assert W.snapshot_topics("asite") is None                  # 空は送らない (全部が消えたと誤検知しないため)
+    C.topics = {"b": 1, "a": 1}
+    assert W.snapshot_topics("asite") == ["a", "b"]
+
+    class Bad(C):
+        def list_topics(self, timeout): raise RuntimeError("down")
+    monkeypatch.setitem(sys.modules, "confluent_kafka", types.SimpleNamespace(Consumer=Bad))
+    assert W.snapshot_topics("asite") is None

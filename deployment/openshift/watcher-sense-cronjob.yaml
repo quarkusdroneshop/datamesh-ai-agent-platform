@@ -5,7 +5,8 @@
 #   1. イメージ ai-agent-orchestrator:dev に、WATCHER_MODE=sense を含む agent/watcher/watcher.py が入っていること。
 #   2. 各サイトの Apicurio の URL を、git に書かず ConfigMap に入れておくこと:
 #        oc create configmap watcher-sense-config -n ai-agent-platform \
-#          --from-literal=ASITE_REGISTRY_URL=<URL> --from-literal=BSITE_REGISTRY_URL=<URL> --from-literal=CSITE_REGISTRY_URL=<URL>
+#          --from-literal=ASITE_REGISTRY_URL=<URL> --from-literal=BSITE_REGISTRY_URL=<URL> --from-literal=CSITE_REGISTRY_URL=<URL> \\
+#          --from-literal=ASITE_KAFKA_BOOTSTRAP=<host:9094> --from-literal=BSITE_KAFKA_BOOTSTRAP=<host:9094> --from-literal=CSITE_KAFKA_BOOTSTRAP=<host:9094>
 #      (キーが無いサイトは、スキーマの巡回だけ飛ばす。k8s の巡回は続く)
 apiVersion: batch/v1
 kind: CronJob
@@ -61,3 +62,10 @@ spec:
                   valueFrom: {configMapKeyRef: {name: watcher-sense-config, key: BSITE_REGISTRY_URL, optional: true}}
                 - name: CSITE_REGISTRY_URL
                   valueFrom: {configMapKeyRef: {name: watcher-sense-config, key: CSITE_REGISTRY_URL, optional: true}}
+                # Kafka (外部リスナー :9094)。Console の SITE_*_BOOTSTRAP と同じ。トピック名の一覧を読む
+                - name: ASITE_KAFKA_BOOTSTRAP
+                  valueFrom: {configMapKeyRef: {name: watcher-sense-config, key: ASITE_KAFKA_BOOTSTRAP, optional: true}}
+                - name: BSITE_KAFKA_BOOTSTRAP
+                  valueFrom: {configMapKeyRef: {name: watcher-sense-config, key: BSITE_KAFKA_BOOTSTRAP, optional: true}}
+                - name: CSITE_KAFKA_BOOTSTRAP
+                  valueFrom: {configMapKeyRef: {name: watcher-sense-config, key: CSITE_KAFKA_BOOTSTRAP, optional: true}}
