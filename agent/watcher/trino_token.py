@@ -20,6 +20,9 @@ import urllib.parse
 import httpx
 
 SITES = {"asite": "ASITE", "bsite": "BSITE", "csite": "CSITE"}
+CONSOLE = os.getenv("DATAMESH_CONSOLE_URL", "http://datamesh-console.datamesh-console.svc.cluster.local:8080").rstrip("/")
+CONSOLE_TOKEN = os.getenv("DATAMESH_CONSOLE_TOKEN", "")
+LETTER = {"asite": "A", "bsite": "B", "csite": "C"}
 CLIENT_ID = os.getenv("OM_TRINO_CLIENT_ID", "openmetadata-trino")
 AUDIENCE = "trino-coordinator"
 MIN_LIFE = int(os.getenv("OM_TRINO_MIN_LIFE_SEC", "3600"))      # 残りがこれより短いトークンは、使わない
@@ -76,6 +79,18 @@ def om_patch(site: str, hostport: str, token: str, username: str) -> None:
     r.raise_for_status()
 
 
+def notify_console(site: str) -> None:
+    """更新に成功したことを Console に知らせる。Console は、一定時間 (既定 8 時間) 知らせが無いと「巡回の停止」の提案を作る。
+    知らせに失敗しても、更新そのものは成功しているので、Job は失敗にしない (失敗は、時間が経てば検知される)。"""
+    if not CONSOLE_TOKEN:
+        return
+    try:
+        httpx.post(CONSOLE + "/api/watch/heartbeat", json={"site": LETTER[site], "stream": "trino_token"},
+                   headers={"X-Console-Token": CONSOLE_TOKEN}, timeout=15).raise_for_status()
+    except Exception as e:  # noqa: BLE001
+        log(f"{site}: Console への知らせに失敗: {type(e).__name__}")
+
+
 def refresh_site(site: str) -> bool:
     p = SITES[site]
     issuer, hostport, secret = (os.getenv(f"{p}_{k}", "").strip() for k in ("ISSUER", "HOSTPORT", "CLIENT_SECRET"))
@@ -94,6 +109,7 @@ def refresh_site(site: str) -> bool:
         log(f"{site}: 失敗: {type(e).__name__}: {str(e)[:160]}")      # 例外の文面にトークンは含まれない
         return False
     log(f"{site}: 更新しました (トークンの残り {life // 3600} 時間)")
+    notify_console(site)
     return True
 
 

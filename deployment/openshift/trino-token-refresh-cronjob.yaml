@@ -45,6 +45,9 @@ spec:
                   valueFrom: {configMapKeyRef: {name: ai-agent-config, key: openmetadata-host}}
                 - name: OPENMETADATA_JWT_TOKEN
                   valueFrom: {secretKeyRef: {name: openmetadata-secret, key: jwt-token}}
+                - {name: DATAMESH_CONSOLE_URL, value: "http://datamesh-console.datamesh-console.svc.cluster.local:8080"}
+                - name: DATAMESH_CONSOLE_TOKEN       # 成功を Console に知らせる (8 時間知らせが無いと「巡回の停止」の提案になる)
+                  valueFrom: {secretKeyRef: {name: ai-agent-console-token, key: token}}
               envFrom:
                 - configMapRef: {name: trino-token-config, optional: true}
                 - secretRef: {name: openmetadata-trino-oidc, optional: true}

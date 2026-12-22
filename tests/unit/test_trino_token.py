@@ -84,6 +84,31 @@ def test_openmetadata_host_with_or_without_api_suffix(monkeypatch, host):
     assert all(u.startswith("http://om:8585/api/v1/") for u in urls), urls
 
 
+def test_success_notifies_console_but_failure_and_notify_error_do_not(monkeypatch):
+    site_env(monkeypatch)
+    monkeypatch.setattr(T, "CONSOLE_TOKEN", "ct")
+    sent = []
+
+    def post(url, **k):
+        if "openid-connect" in url: return R({"access_token": jwt("trino-coordinator")})
+        if url.endswith("/api/watch/heartbeat"):
+            sent.append((k["json"], k["headers"]["X-Console-Token"])); return R()
+        return R(code=200)
+    monkeypatch.setattr(T.httpx, "post", post)
+    monkeypatch.setattr(T.httpx, "get", lambda url, **k: R({"id": "i"}))
+    monkeypatch.setattr(T.httpx, "patch", lambda *a, **k: R())
+    assert T.refresh_site("asite") is True
+    assert sent == [({"site": "A", "stream": "trino_token"}, "ct")]
+    # Console への知らせが失敗しても、更新は成功のまま
+    monkeypatch.setattr(T.httpx, "post", lambda url, **k: R({"access_token": jwt("trino-coordinator")}) if "openid-connect" in url else (R(code=500) if "heartbeat" in url else R()))
+    assert T.refresh_site("asite") is True
+    # Trino が拒否したときは知らせない
+    sent.clear()
+    monkeypatch.setattr(T.httpx, "post", lambda url, **k: sent.append(url) or (R({"access_token": jwt("trino-coordinator")}) if "openid-connect" in url else R(code=401)))
+    assert T.refresh_site("asite") is False
+    assert not any("heartbeat" in u for u in sent)
+
+
 def test_refresh_does_not_touch_openmetadata_when_trino_rejects(monkeypatch):
     site_env(monkeypatch)
     monkeypatch.setattr(T.httpx, "post", lambda url, **k: R({"access_token": jwt("trino-coordinator")}) if "openid-connect" in url else R(code=401))
