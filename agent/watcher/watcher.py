@@ -1076,6 +1076,24 @@ def snapshot_registry(site: str) -> dict | None:
         return None
 
 
+def snapshot_topics(site: str) -> list[str] | None:
+    """Kafka のトピック名の一覧 (外部リスナー)。未設定・接続失敗・空は None (空を送ると、全部が消えたと誤検知するため)。"""
+    boot = os.getenv(f"{site.upper()}_KAFKA_BOOTSTRAP", "").strip()
+    if not boot:
+        return None
+    try:
+        from confluent_kafka import Consumer
+        c = Consumer({"bootstrap.servers": boot, "group.id": "datamesh-watcher-sense", "enable.auto.commit": False, "socket.timeout.ms": 5000})
+        try:
+            names = sorted(c.list_topics(timeout=8).topics.keys())
+        finally:
+            c.close()
+    except Exception as e:  # noqa: BLE001
+        log(f"{site}: トピック一覧の取得失敗: {type(e).__name__}")
+        return None
+    return names or None
+
+
 def sense_main() -> int:
     """軽い巡回 (LLM・GPU を使わない)。k8s と Apicurio のスキーマを読んで Console に送る。AI チャットへの報告はしない (毎分走るため)。"""
     if not TOKEN:
@@ -1096,6 +1114,12 @@ def sense_main() -> int:
                 post("/api/watch/registry", {"site": letter, "artifacts": arts})
             except Exception as e:  # noqa: BLE001
                 log(f"{site}: Console への送信に失敗 (registry): {e}")
+        topics = snapshot_topics(site)
+        if topics is not None:
+            try:
+                post("/api/watch/topics", {"site": letter, "topics": topics})
+            except Exception as e:  # noqa: BLE001
+                log(f"{site}: Console への送信に失敗 (topics): {e}")
     log(f"sense: k8s {ok}/{len(SITES)} サイト")
     return 0 if ok else 1
 
