@@ -58,6 +58,8 @@ def trino_accepts(hostport: str, token: str) -> bool:
 def om_patch(site: str, hostport: str, token: str) -> None:
     """データベースサービス dataproducts-trino-<site> の接続を、HTTPS + JWT にする。"""
     base = os.environ["OPENMETADATA_HOST"].rstrip("/")
+    if base.endswith("/api"):                       # ConfigMap の値は /api まで含む。以降の API パスは /api/v1/... で書く
+        base = base[: -len("/api")]
     headers = {"Authorization": "Bearer " + os.environ["OPENMETADATA_JWT_TOKEN"]}
     name = f"dataproducts-trino-{site}"
     svc = httpx.get(f"{base}/api/v1/services/databaseServices/name/{urllib.parse.quote(name)}", headers=headers, timeout=30)

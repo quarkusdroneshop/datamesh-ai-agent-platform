@@ -71,6 +71,18 @@ def test_refresh_patches_openmetadata_only_after_trino_accepts(monkeypatch):
     assert "jwt" in paths["/connection/config/authType"] and paths["/connection/config/connectionArguments"] == {"http_scheme": "https"}
 
 
+@pytest.mark.parametrize("host", ["http://om:8585", "http://om:8585/api", "http://om:8585/api/"])
+def test_openmetadata_host_with_or_without_api_suffix(monkeypatch, host):
+    site_env(monkeypatch)
+    monkeypatch.setenv("OPENMETADATA_HOST", host)
+    urls = []
+    monkeypatch.setattr(T.httpx, "post", lambda url, **k: R({"access_token": jwt("trino-coordinator")}) if "openid-connect" in url else R(code=200))
+    monkeypatch.setattr(T.httpx, "get", lambda url, **k: urls.append(url) or R({"id": "i"}))
+    monkeypatch.setattr(T.httpx, "patch", lambda url, **k: urls.append(url) or R())
+    assert T.refresh_site("asite") is True
+    assert all(u.startswith("http://om:8585/api/v1/") for u in urls), urls
+
+
 def test_refresh_does_not_touch_openmetadata_when_trino_rejects(monkeypatch):
     site_env(monkeypatch)
     monkeypatch.setattr(T.httpx, "post", lambda url, **k: R({"access_token": jwt("trino-coordinator")}) if "openid-connect" in url else R(code=401))
