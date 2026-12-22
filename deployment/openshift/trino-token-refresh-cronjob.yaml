@@ -1,6 +1,8 @@
-# OpenMetadata の Trino 接続のトークンを更新する (12 時間ごと)。
+# OpenMetadata の Trino 接続のトークンを更新する (6 時間ごと)。
 # 各サイトの Trino は Keycloak の OAuth2 で守られており、OpenMetadata のコネクタは OAuth2 を話せないので、
-# Keycloak のクライアント openmetadata-trino のアクセストークン (有効 24 時間) を JWT として接続に設定する。
+# Keycloak のクライアント openmetadata-trino のアクセストークンを JWT として接続に設定する。
+# 実際の有効期間は realm の上限 (10 時間) で決まり、クライアントの 24 時間の指定は効かない。
+# 切れ目を作らないよう、有効期間の半分より短い 6 時間ごとに取り直す。
 # 詳しくは agent/watcher/trino_token.py。
 #
 # 前提 (サイトごとに 1 回。ハブにある Secret / ConfigMap は、このスクリプトが書く):
@@ -15,7 +17,7 @@ metadata:
   namespace: ai-agent-platform
   labels: {app: trino-token-refresh}
 spec:
-  schedule: "15 */12 * * *"
+  schedule: "15 */6 * * *"
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 600
   successfulJobsHistoryLimit: 2

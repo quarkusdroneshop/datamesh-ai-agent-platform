@@ -2,7 +2,7 @@
 
 各サイトの Trino は、Keycloak の OAuth2 で守られている。OpenMetadata のコネクタは、OAuth2 を話せないので、
 Keycloak のクライアント openmetadata-trino (client_credentials) で取ったアクセストークンを、JWT として接続に設定する。
-トークンの有効期間は 24 時間なので、期限前に取り直して、OpenMetadata のデータベースサービスの接続を更新する。
+トークンの有効期間は 24 時間なので、期限前 (6 時間ごと) に取り直して、OpenMetadata のデータベースサービスの接続を更新する。
 
 サイトごとの設定 (Secret openmetadata-trino-oidc / ConfigMap trino-token-config。script/dataproducts-om-trino-client.sh が書く):
   <ASITE|BSITE|CSITE>_ISSUER / _HOSTPORT / _CLIENT_SECRET。無いサイトは飛ばす。
