@@ -239,3 +239,13 @@ GPU は、借りている間、課金される。チャットで起動したま�
   - 満たすには、これらの宛先への、443 の egress を広げる必要がある (NetworkPolicy の緩和)。案: (a) 443 を全宛先に許可する (簡単だが、広い)。(b) NetworkPolicy は 443 を広く許可し、OpenShift の EgressFirewall で、DNS 名 (`*.amazonaws.com`、`*.sslip.io`) に絞る (対応するバージョンか、要確認)。(c) クラスター内に固定の出口 (プロキシ) を置き、そこだけを許可する。
   - **これはセキュリティ設定の緩和なので、あなたの判断なしには、適用しない。** それまでは、APAC への切り替えは、クラスター上では動かない (単体テストと、シェル側の `gpu-acquire.sh` は、影響を受けない)。
 - チャットの Qwen4 優先 (`_candidates`) は、APAC の接続先を見ない (Coding Agent の `_endpoint("coding")` だけが、APAC を使う)。
+
+### 7.12 NetworkPolicy の方針 (2026-12-23 決定)
+7.11 の案のうち、**案 (b) で進める**: NetworkPolicy は 443 の外向きを広く許可し、OpenShift の EgressFirewall で、宛先を DNS 名に絞る。
+- 絞る宛先 (案): `ec2.<リージョン>.amazonaws.com` / `ssm.<リージョン>.amazonaws.com` (APAC のリージョンのみ)、`*.sslip.io` (APAC の EC2 の接続先)。
+- 対象の Pod: ensure / remote-down の Job (`datamesh-watcher`)、Orchestrator (`ai-agent-orchestrator`)。ほかの Pod の通信は、変えない。
+- **未実施 (クラスターの再作成中のため)。** 再作成後に、次を確認してから、manifest を作る。
+  1. OpenShift のバージョンと、ネットワークプロバイダー (OVN-Kubernetes か)。EgressFirewall の DNS 名のワイルドカード (`*.amazonaws.com` のような形) に、対応しているか。対応しなければ、リージョンごとの完全なホスト名を、列挙する。
+  2. EgressFirewall は、namespace の単位で、Pod を選べない。`ai-agent-platform` 全体に効くため、既存の通信 (Kafka、各サイトの API、Console など) を、塞がないことを確認する (最後に、`Deny` の規則を置かない設計にするか、必要な宛先を、すべて Allow に並べる)。
+  3. `sslip.io` は外部のサービス。依存を避けるなら、自前のドメインに替える (7.10)。
+- 適用は、`oc diff` で差分を見せ、あなたの承認を得てから行う。
