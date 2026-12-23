@@ -22,3 +22,5 @@ prometheus-fastapi-instrumentator==7.0.0
 PyJWT[crypto]==2.9.0
 # Kafka のトピック一覧の巡回 (watcher sense)。kafka-python と違い librdkafka で、KRaft の Kafka 4.x と話せる (Console が同じ版で動作確認済み)
 confluent-kafka==2.16.2
+# APAC の単体 EC2 (Qwen4) の確保・終了 (agent/common/gpu_remote.py)。使うときだけ読み込む。ensure Job のイメージに、これが必要
+boto3==1.38.23

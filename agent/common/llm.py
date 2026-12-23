@@ -93,9 +93,13 @@ def _endpoint(role: str) -> tuple[str, str, str]:
             if not model:
                 raise RuntimeError("LLM_CODING_BASE_URL が設定されていますが、LLM_CODING_MODEL が未設定です")
             key = os.getenv("LLM_CODING_API_KEY") or os.getenv("VLLM_API_KEY", "not-needed")
-            alt = coding_fallback()
-            if alt and not _alive(base.rstrip("/"), key):
-                return alt      # Qwen4 が応答せず Qwen3 が応答するときは、Qwen3 で実施する
+            if not _alive(base.rstrip("/"), key):
+                remote = coding_remote()
+                if remote:
+                    return remote   # 米国で確保できず、APAC の EC2 (Secret gpu-llm-remote) が応答するときは、そちらを使う
+                alt = coding_fallback()
+                if alt:
+                    return alt      # Qwen4 が応答せず Qwen3 が応答するときは、Qwen3 で実施する
             return base, model, key
         role = "chat"
     if role == "chat":
@@ -125,6 +129,23 @@ def coding_uses_claude() -> bool:
     return coding_llm_provider() == "anthropic"
 
 
+def coding_remote() -> tuple[str, str, str] | None:
+    """米国の Qwen4 が応答せず、APAC の EC2 の Qwen4 (Secret gpu-llm-remote) が応答するときの (base, model, key)。それ以外は None。
+    接続先は起動のたびに変わるので、環境変数ではなく、呼ぶたびに Secret から読む (60 秒のキャッシュ)。LLM_CODING_REMOTE=0 で無効。"""
+    if os.getenv("LLM_CODING_REMOTE", "1").strip().lower() in ("0", "false", "no", ""):
+        return None
+    try:
+        from agent.common import gpu_remote
+        info = gpu_remote.read_remote()
+    except Exception:  # noqa: BLE001
+        return None
+    if not info:
+        return None
+    base = info["base_url"].rstrip("/")
+    key = info.get("api_key") or "not-needed"
+    return (base, info["model"], key) if _alive(base, key) else None
+
+
 def coding_fallback() -> tuple[str, str, str] | None:
     """Qwen4 が応答せず、Qwen3 (LLM_CHAT_ALT_*) が応答するときの (base, model, key)。それ以外は None。
     LLM_CODING_FALLBACK_ALT=0 で無効 (Qwen4 だけを使い、止まっていれば起動を待つ)。"""
@@ -143,7 +164,7 @@ def coding_using_fallback() -> bool:
     if not base:
         return False
     key = os.getenv("LLM_CODING_API_KEY") or os.getenv("VLLM_API_KEY", "not-needed")
-    return (not _alive(base, key)) and coding_fallback() is not None
+    return (not _alive(base, key)) and coding_remote() is None and coding_fallback() is not None
 
 
 def coding_max_len() -> int:

@@ -223,3 +223,19 @@ GPU は、借りている間、課金される。チャットで起動したま�
 - 遅延: 米国のクラスターから、APAC を呼ぶと、片道 100〜150 ms 増える。ツール呼び出しの往復が多い Coding Agent では、効く。`CODING_MAX_TOOL_ITERATIONS` の見直しが、要るかもしれない。
 - IAM ユーザーのキーの更新 (ローテーション) の運用。
 - 実装の順序: (1) `_endpoint` の切り替え (Secret の読み取り) と単体テスト、(2) `boto3` での確保・終了と単体テスト、(3) ensure Job と reaper への組み込み、(4) `gpu_status` / `gpu_down` の対応、(5) 権限 (Role) と Job への Secret の追加、(6) 実機での確認。
+
+### 7.11 実装での決定と、残る前提 (2026-12-23 実装)
+実装 (ブランチ `feat/gpu-apac-fallback`) で、7.1〜7.10 から変えた点と、まだ満たされていない前提。
+
+- **AWS の認証情報は、ensure Job と remote-down Job だけ**に渡す (`coding_gpu._aws_env`。Secret `aws-gpu-agent`、`optional: true`)。定期実行 (CronJob) には、渡さない。
+  - このため、定期実行の `reap_expired` は、期限が切れた記録 (Secret) を**消すだけ**で、EC2 は終了しない (EC2 は、起動時の `shutdown -h` で、自分で終了する)。AWS の認証情報があるときだけ、終了も行う。
+  - チャットの `gpu_down` は、`WATCHER_MODE=remote-down` の Job を作り、その Job が EC2 を終了する。Orchestrator 自身は、AWS を操作しない。
+- **権限**: Role `coding-gpu-remote` (`deployment/kustomize/base/coding-gpu-rbac.yaml`)。Secret `gpu-llm-remote` の `get/update/patch/delete` は名前を限定する。`create` だけは、RBAC で名前を限定できず、`ai-agent-platform` の Secret を作る権限を持つ (読めはしない)。避けるには、空の Secret を先に置き、`update` だけにする方法がある (Argo CD の差分の扱いに注意)。
+- **イメージ**: `agent/requirements.txt` に `boto3==1.38.23` を足した。**ensure Job のイメージの再ビルドと配布が要る。** 配布するまでは、`boto3` が無く、APAC への切り替えは失敗する (米国の確保には、影響しない)。
+- **起動時の初期化 (user-data)**: 7.7 のテンプレートの共有は、見送り、`gpu_remote.user_data` に、シェルと同じ内容を複製した。変更するときは、両方を直す (テストが、主要な行を確かめる)。
+- **NetworkPolicy (未対応。適用前に、判断が要る)**: `ai-agent-policy` (Orchestrator) と、watcher の Pod の egress は、許可した宛先に限られている。次が通らない。
+  1. ensure Job から、AWS の API (`ec2.<リージョン>.amazonaws.com`、`ssm.<リージョン>.amazonaws.com`、443)。
+  2. ensure Job と Orchestrator から、APAC の EC2 (443)。**起動のたびに IP が変わる**ため、IP の許可リストでは、書けない。
+  - 満たすには、これらの宛先への、443 の egress を広げる必要がある (NetworkPolicy の緩和)。案: (a) 443 を全宛先に許可する (簡単だが、広い)。(b) NetworkPolicy は 443 を広く許可し、OpenShift の EgressFirewall で、DNS 名 (`*.amazonaws.com`、`*.sslip.io`) に絞る (対応するバージョンか、要確認)。(c) クラスター内に固定の出口 (プロキシ) を置き、そこだけを許可する。
+  - **これはセキュリティ設定の緩和なので、あなたの判断なしには、適用しない。** それまでは、APAC への切り替えは、クラスター上では動かない (単体テストと、シェル側の `gpu-acquire.sh` は、影響を受けない)。
+- チャットの Qwen4 優先 (`_candidates`) は、APAC の接続先を見ない (Coding Agent の `_endpoint("coding")` だけが、APAC を使う)。

@@ -14,10 +14,34 @@ rules:
     resources: [jobs]
     verbs: [get, list, create]
 ---
+# 米国で GPU が取れないときの、APAC の EC2 の接続先 (Secret gpu-llm-remote) の読み書き (設計書 7 章)。
+# 読み・更新・削除は、名前を限定する。作成 (create) だけは、RBAC の仕組み上、名前で限定できない。
+# AWS の認証情報 (Secret aws-gpu-agent) は、ここでは読めるようにしない。Job の環境変数 (secretKeyRef) として、kubelet が渡す。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: coding-gpu-remote
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [gpu-llm-remote]
+    verbs: [get, update, patch, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: coding-gpu-ensure
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: coding-gpu-ensure}
+subjects:
+  - {kind: ServiceAccount, name: ai-agent-sa}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: coding-gpu-remote
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: coding-gpu-remote}
 subjects:
   - {kind: ServiceAccount, name: ai-agent-sa}

@@ -67,7 +67,7 @@ def test_request_up_creates_one_ensure_job_from_the_cronjob(monkeypatch):
     assert G.request_up(100)["state"] == "starting"
     body = next(b for m, p, b in f.calls if m == "POST")
     c = body["spec"]["template"]["spec"]["containers"][0]
-    env = {e["name"]: e["value"] for e in c["env"]}
+    env = {e["name"]: e.get("value") for e in c["env"]}
     assert env["WATCHER_MODE"] == "ensure" and env["A"] == "1"
     assert float(env["ENSURE_HOURS"]) == G.MAX_HOURS          # 上限で切る
     assert body["spec"]["template"]["spec"]["restartPolicy"] == "Never"
@@ -165,9 +165,14 @@ def test_ensure_main_defaults_to_a_single_attempt(monkeypatch):
 def test_retry_policy_and_deadline(monkeypatch):
     monkeypatch.setenv("ENSURE_MAX_ATTEMPTS", "6")
     monkeypatch.setenv("ENSURE_RETRY_MINUTES", "20")
+    monkeypatch.setenv("ENSURE_APAC", "0")
     assert G.retry_policy() == (6, 20.0)
     # 1 回 5400 秒 + 再試行 5 回 × (待ち 1200 秒 + 余裕 900 秒)
     assert G.deadline_seconds(6, 20.0) == 5400 + 5 * 2100
+    # APAC への切り替えを許すときは、試行ごとに、確保と応答待ち (3600 + 900 秒) を足す
+    monkeypatch.setenv("ENSURE_APAC", "auto")
+    monkeypatch.delenv("GPU_REMOTE_READY_TIMEOUT", raising=False)
+    assert G.deadline_seconds(6, 20.0) == 5400 + 5 * 2100 + 6 * 4500
     monkeypatch.setenv("ENSURE_MAX_ATTEMPTS", "999")
     assert G.retry_policy()[0] == 24      # 上限
 
@@ -175,6 +180,7 @@ def test_retry_policy_and_deadline(monkeypatch):
 def test_request_up_passes_retry_settings_to_the_job(monkeypatch):
     monkeypatch.setenv("ENSURE_MAX_ATTEMPTS", "3")
     monkeypatch.setenv("ENSURE_RETRY_MINUTES", "10")
+    monkeypatch.setenv("ENSURE_APAC", "0")
     cj = {"spec": {"jobTemplate": {"spec": {"template": {"spec": {"containers": [{"env": [
         {"name": "ENSURE_MAX_ATTEMPTS", "value": "old"}]}]}}}}}}
     fake = Fake({("GET", "/apis/batch/v1/namespaces/"): (True, cj), ("POST", ""): (True, {})})
@@ -182,7 +188,7 @@ def test_request_up_passes_retry_settings_to_the_job(monkeypatch):
     monkeypatch.setattr(G, "status", lambda: {"state": "stopped"})
     G.request_up(2)
     job = next(b for m, p, b in fake.calls if m == "POST")
-    env = {e["name"]: e["value"] for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+    env = {e["name"]: e.get("value") for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert env["ENSURE_MAX_ATTEMPTS"] == "3" and env["ENSURE_RETRY_MINUTES"] == "10.0"
     assert job["spec"]["activeDeadlineSeconds"] == 5400 + 2 * (600 + 900)
 

@@ -1014,6 +1014,58 @@ def _expiry_target(owner: str | None) -> str:
     return next((m for m, d in TARGETS if d == MODEL_DEPLOY), "")
 
 
+def _remote_alive(info: dict) -> bool:
+    try:
+        r = httpx.get(info["base_url"].rstrip("/") + "/models", headers={"Authorization": "Bearer " + info.get("api_key", "")}, timeout=10)
+        return r.status_code == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _apac_up(hours: float) -> bool:
+    """米国の全候補がだめなときに、APAC の単体 EC2 で Qwen4 を確保する (設計書 7 章)。応答するまで待つ。確保できたら True。"""
+    from agent.common import gpu_remote
+
+    if not gpu_remote.enabled():
+        return False
+    if gpu_remote.read_remote(include_expired=True):
+        log("APAC の EC2 の記録が、既にあります。二重には確保しません (gpu_status で確認してください)")
+        return False
+    log("米国の全候補で確保できませんでした。APAC のリージョンを順に試します")
+    info = gpu_remote.acquire(hours, log=log)
+    if not info:
+        return False
+    if not gpu_remote.write_remote(info):     # 記録できないと、終了できなくなる。すぐ終了する
+        ok, msg = gpu_remote.terminate(info)
+        log(f"接続先を Secret に書けなかったため、EC2 を終了しました: {msg}")
+        return False
+    log(f"APAC で確保しました: {info['region']} {info['instance_type']} {info['instance_id']} (期限 {info['expires_at']})。応答を待ちます")
+    deadline = time.time() + int(os.getenv("GPU_REMOTE_READY_TIMEOUT", "3600"))
+    while time.time() < deadline:
+        if _remote_alive(info):
+            log("APAC の Qwen4 が応答しました")
+            return True
+        time.sleep(30)
+    ok, msg = gpu_remote.terminate(info)
+    if ok:
+        gpu_remote.delete_remote()
+    log(f"APAC の Qwen4 が、時間内に応答しませんでした。EC2 を終了しました: {msg}")
+    return False
+
+
+def remote_down_main() -> int:
+    """APAC の EC2 を、期限を待たずに終了する (WATCHER_MODE=remote-down。チャットの gpu_down から)。"""
+    from agent.common import gpu_remote
+
+    if not gpu_remote.enabled():
+        log("AWS の認証情報が無いため、終了できません")
+        return 1
+    if not gpu_remote.read_remote(include_expired=True):
+        log("APAC の EC2 の記録は、ありません")
+        return 0
+    return 0 if gpu_remote.force_down(log) else 1
+
+
 def ensure_main() -> int:
     """Qwen4 (GPU ノードとモデル) を起動して残す。Ready になるまで待つ。確保できなければ非 0 で終わる (理由はログと Job の失敗に出る)。"""
     hours = min(float(os.getenv("ENSURE_HOURS", "4")), float(os.getenv("ENSURE_MAX_HOURS", "12")))
@@ -1028,6 +1080,8 @@ def ensure_main() -> int:
         owner = node_up()
         if owner is not None:
             break
+        if _apac_up(hours):
+            return 0
         if n < attempts:
             log(f"全ての候補で確保できませんでした。{wait_min:g} 分後に、もう一度試します (課金は、確保できるまで発生しません)")
             time.sleep(wait_min * 60)
@@ -1047,6 +1101,12 @@ def ensure_main() -> int:
 
 def reap_expired() -> None:
     """期限を過ぎた ensure の確保を停止する (モデルを 0 → MachineSet を 0)。通常の実行の先頭で呼ぶ。"""
+    try:
+        from agent.common import gpu_remote
+
+        gpu_remote.reap_expired(log)        # APAC の EC2 の記録 (Secret) も、期限が来たら片づける
+    except Exception as e:  # noqa: BLE001
+        log(f"APAC の記録の確認に失敗: {type(e).__name__}")
     for ms, dep in TARGETS:
         ok, cur = _k8s("GET", _MS_PATH.format(ms=ms))
         if not ok:
@@ -1173,6 +1233,8 @@ def main() -> int:
         return sense_main()
     if os.getenv("WATCHER_MODE") == "enrich":
         return enrich_main()
+    if os.getenv("WATCHER_MODE") == "remote-down":
+        return remote_down_main()
     if os.getenv("WATCHER_MODE") == "ensure":
         rc = ensure_main()
         lines = gpu_summary()

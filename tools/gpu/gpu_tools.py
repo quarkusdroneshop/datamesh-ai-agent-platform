@@ -17,6 +17,7 @@ import httpx
 import structlog
 from langchain_core.tools import tool
 
+from agent.common import gpu_remote
 from agent.orchestrator import coding_gpu as G
 
 log = structlog.get_logger(__name__)
@@ -89,13 +90,18 @@ def gpu_status() -> dict[str, Any]:
     try:
         mss = _machinesets()
         active = _active(mss)
+        remote = gpu_remote.summary(gpu_remote.read_remote())       # APAC の EC2 (キーは含めない)
+        msg = ("GPU を確保しています。自動停止の期限: " + ", ".join(f"{a['machineset']}: {a.get('expiresAt')}" for a in active)) \
+            if active else "GPU は確保していません (課金は発生していません)"
+        if remote:
+            msg = f"APAC ({remote['region']}) の EC2 ({remote['instance_type']}) で確保しています。自動終了の期限: {remote['expires_at']} UTC (課金が発生しています)"
         return {
             "success": True,
             "coding_llm": G.status(),
             "active": active,
+            "remote": remote,
             "candidates": [f"{m['machineset']} ({m.get('instanceType')})" for m in mss],
-            "message": ("GPU を確保しています。自動停止の期限: " + ", ".join(f"{a['machineset']}: {a.get('expiresAt')}" for a in active))
-                       if active else "GPU は確保していません (課金は発生していません)",
+            "message": msg,
         }
     except Exception as e:  # noqa: BLE001
         return {"success": False, "error": str(e)}
@@ -177,9 +183,16 @@ def gpu_down() -> dict[str, Any]:
             _call("PATCH", _MS_PATH.format(ms=m["machineset"]), {"metadata": {"annotations": {OWNER: None, EXPIRES: None}}})
             stopped.append(m["machineset"])
         log.warning("gpu_down.executed", stopped=stopped, errors=errors)
-        if not mine and not others:
+        remote = None
+        if gpu_remote.read_remote(include_expired=True):      # APAC の EC2 も、終了する (AWS の認証情報を持つ Job が行う)
+            remote = G.request_remote_down()
+            if remote.get("state") == "failed":
+                errors.append(f"APAC の EC2: {remote.get('message')} (課金が続きます。手動で確認してください)")
+        if not mine and not others and remote is None:
             return {"success": True, "stopped": [], "message": "停止するものはありません (GPU は確保していません)"}
         res = {"success": not errors, "stopped": stopped}
+        if remote:
+            res["remote"] = remote.get("message")
         if errors:
             res["error"] = "; ".join(errors)
         if others:

@@ -83,7 +83,14 @@ def status() -> dict:
     dep = _ready_deployment()
     if dep:
         return {"state": "ready", "deployment": dep, "message": "Qwen4 は使えます"}
-    from agent.common.llm import coding_fallback
+    from agent.common import gpu_remote
+    from agent.common.llm import coding_fallback, coding_remote
+    info = gpu_remote.read_remote()
+    if info:       # 米国で確保できず、APAC の EC2 で動かしている (設計書 7 章)
+        base = {"location": "apac", **(gpu_remote.summary(info) or {})}
+        if coding_remote():
+            return {"state": "ready", **base, "message": f"Qwen4 は、APAC ({info.get('region')}) の EC2 で使えます (期限 {info.get('expires_at')} UTC)"}
+        return {"state": "starting", **base, "message": f"APAC ({info.get('region')}) の EC2 を起動しています。モデルの準備に、数十分かかります"}
     alt = coding_fallback()
     if alt:     # Qwen4 が無くても Qwen3 が応答するなら、それで実施する (Qwen4 の起動は要求しない)
         return {"state": "ready", "model": alt[1], "fallback": True,
@@ -110,7 +117,43 @@ def retry_policy() -> tuple[int, float]:
 def deadline_seconds(attempts: int, wait_min: float) -> int:
     """Job の打ち切り: 1 回の試行 (全候補の確保 + ノード Ready 待ち) は、最大 90 分とみて、再試行の待ちを足す。"""
     base = int(os.getenv("ENSURE_DEADLINE_SECONDS", "5400"))
-    return int(base + (attempts - 1) * (wait_min * 60 + 900))
+    total = int(base + (attempts - 1) * (wait_min * 60 + 900))
+    if os.getenv("ENSURE_APAC", "auto").strip().lower() not in ("0", "false", "no"):
+        total += attempts * (int(os.getenv("GPU_REMOTE_READY_TIMEOUT", "3600")) + 900)      # APAC に切り替えたときの、確保と応答待ち
+    return total
+
+
+AWS_SECRET = os.getenv("GPU_AWS_SECRET", "aws-gpu-agent")
+
+
+def _aws_env() -> list[dict]:
+    """AWS の認証情報 (Secret aws-gpu-agent。無ければ、渡さない)。ensure / remote-down の Job だけに渡す。Orchestrator や定期実行には、渡さない。"""
+    return [{"name": n, "valueFrom": {"secretKeyRef": {"name": AWS_SECRET, "key": n, "optional": True}}}
+            for n in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")]
+
+
+def _job(cj: dict, mode: str, extra: list[dict], deadline: int, hours: float | None = None) -> dict:
+    tpl = cj["spec"]["jobTemplate"]["spec"]["template"]
+    pod = {"metadata": {"labels": {ENSURE_LABEL: "true"}}, "spec": dict(tpl["spec"])}
+    pod["spec"]["restartPolicy"] = "Never"
+    containers = [dict(c) for c in pod["spec"]["containers"]]
+    drop = {"WATCHER_MODE", "ENSURE_HOURS", "ENSURE_RETRY_MINUTES", "ENSURE_MAX_ATTEMPTS", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+    containers[0]["env"] = [e for e in containers[0].get("env", []) if e.get("name") not in drop] + [{"name": "WATCHER_MODE", "value": mode}] + extra
+    pod["spec"]["containers"] = containers
+    return {"apiVersion": "batch/v1", "kind": "Job",
+            "metadata": {"generateName": "datamesh-watcher-ensure-" if mode == "ensure" else "datamesh-watcher-remote-down-", "labels": {ENSURE_LABEL: "true"}},
+            "spec": {"backoffLimit": 0, "ttlSecondsAfterFinished": 7200, "activeDeadlineSeconds": deadline, "template": pod}}
+
+
+def request_remote_down() -> dict:
+    """APAC の EC2 を、期限を待たずに終了する Job を作る (AWS の認証情報は、この Job だけが持つ)。"""
+    ok, cj = _k8s("GET", f"/apis/batch/v1/namespaces/{AGENT_NS}/cronjobs/{CRONJOB}")
+    if not ok:
+        return {"state": "failed", "message": f"終了を要求できません (CronJob を読めません): {cj}"}
+    ok, out = _k8s("POST", f"/apis/batch/v1/namespaces/{AGENT_NS}/jobs", _job(cj, "remote-down", _aws_env(), 900))
+    if not ok:
+        return {"state": "failed", "message": f"終了を要求できません: {out}"}
+    return {"state": "stopping", "message": "APAC の EC2 の終了を要求しました"}
 
 
 def request_up(hours: float | None = None) -> dict:
@@ -122,23 +165,10 @@ def request_up(hours: float | None = None) -> dict:
     ok, cj = _k8s("GET", f"/apis/batch/v1/namespaces/{AGENT_NS}/cronjobs/{CRONJOB}")
     if not ok:
         return {"state": "failed", "message": f"起動を要求できません (CronJob を読めません): {cj}"}
-    tpl = cj["spec"]["jobTemplate"]["spec"]["template"]
-    pod = {"metadata": {"labels": {ENSURE_LABEL: "true"}}, "spec": dict(tpl["spec"])}
-    pod["spec"]["restartPolicy"] = "Never"
-    containers = [dict(c) for c in pod["spec"]["containers"]]
-    env = [e for e in containers[0].get("env", []) if e.get("name") not in
-           ("WATCHER_MODE", "ENSURE_HOURS", "ENSURE_RETRY_MINUTES", "ENSURE_MAX_ATTEMPTS")]
     attempts, wait_min = retry_policy()
-    env += [{"name": "WATCHER_MODE", "value": "ensure"}, {"name": "ENSURE_HOURS", "value": str(h)},
-            {"name": "ENSURE_RETRY_MINUTES", "value": str(wait_min)}, {"name": "ENSURE_MAX_ATTEMPTS", "value": str(attempts)}]
-    containers[0]["env"] = env
-    pod["spec"]["containers"] = containers
-    job = {
-        "apiVersion": "batch/v1", "kind": "Job",
-        "metadata": {"generateName": "datamesh-watcher-ensure-", "labels": {ENSURE_LABEL: "true"}},
-        "spec": {"backoffLimit": 0, "ttlSecondsAfterFinished": 7200,
-                 "activeDeadlineSeconds": deadline_seconds(attempts, wait_min), "template": pod},
-    }
+    extra = [{"name": "ENSURE_HOURS", "value": str(h)}, {"name": "ENSURE_RETRY_MINUTES", "value": str(wait_min)},
+             {"name": "ENSURE_MAX_ATTEMPTS", "value": str(attempts)}] + _aws_env()
+    job = _job(cj, "ensure", extra, deadline_seconds(attempts, wait_min))
     ok, out = _k8s("POST", f"/apis/batch/v1/namespaces/{AGENT_NS}/jobs", job)
     if not ok:
         return {"state": "failed", "message": f"起動を要求できません: {out}"}
