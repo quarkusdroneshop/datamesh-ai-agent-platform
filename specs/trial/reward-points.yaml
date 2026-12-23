@@ -8,7 +8,7 @@
 #
 # 実データ:
 #   - orders-in           : 注文 (id, loyaltyMemberId, qdca10LineItems[].price, qdca10proLineItems[].price)
-#                           datamesh-dataproducts/dataproduct-assembly-order-work/flink/assembly-order-work-job.sql
+#                           datamesh-dataproducts/dataproduct/dataproduct-assembly-order-work/flink/assembly-order-work-job.sql
 #   - dataproduct-assembly-order-work : 明細 (itemId) ごとの workStatus (REQUESTED / IN_PROGRESS / FULFILLED)。
 #                           金額と会員 ID は含まない。schema/assembly-order-work.avsc
 #   - 既存の MirrorMaker 2 の対象に、トピック名 "rewards" が既にある (quarkusdroneshop-ansible/openshift/kafka-mm2-*-site.yaml)
