@@ -10,6 +10,8 @@
 > - **第 2 優先 (3.1.1 の `g6e.2xlarge` + Qwen3) は、廃止した。** 1 枚 GPU の MachineSet (`-gpu`) と Qwen3 は、起動しない。
 > - 延長・停止は、所有者が ensure (`coding-ensure`) のものだけを対象にする。人が手で増やしたものは、触らない。
 
+> **2026-12-23 の追記 (設計のみ。未実装)**: 米国で GPU が取れないときに、APAC のリージョンの単体 EC2 に切り替える設計を、末尾の「7. APAC の EC2 への切り替え」に書いた。シェル側 (`quarkusdroneshop-ansible` の `gpu-acquire.sh` / `gpu-ec2-vllm.sh` / `gpu-iam.sh`) は実装済み。
+
 ## 1. 目的
 
 AI チャットからエージェントに頼んで、vLLM 用の GPU ノードを起動・停止できるようにする。
@@ -148,3 +150,76 @@ GPU は、借りている間、課金される。チャットで起動したま�
 - watcher の `GPU_TARGETS` を 3 つ組に拡張する変更 (CronJob の環境変数と、`watcher.py` の `_parse_targets()` / `_use_deploy()` / `VLLM_MODEL` の扱い)。これはクラスタと watcher のコードの変更なので、実施はあなたの判断による。
 - Job の起動を、Orchestrator から行う方法 (ServiceAccount に Job の作成権限が要る。これは権限の追加になる)。注釈の要求を、watcher の CronJob が拾う方式なら、権限の追加は不要。
 - 課金の単価の表示 (承認文に出すか)。単価は、環境ごとの設定値にする。実測や推測の値は、書かない。
+
+## 7. APAC の EC2 への切り替え (設計。2026-12-23。未実装)
+
+### 7.1 目的と前提
+- 米国のクラスターで、`GPU_TARGETS` の全候補が容量不足のとき、APAC のリージョンの**単体の EC2** で、同じ Qwen4-35B-A3B-FP8 を動かして使う。
+- OpenShift のクラスターは 1 つのリージョンにしか置けないため、別リージョンのノードは足せない。LLM は HTTP の API で呼ぶだけなので、クラスターの外に置く。
+- シェル側は実装済み (`quarkusdroneshop-ansible`):
+  - `script/gpu-ec2-vllm.sh`: リージョン → タイプ → AZ の順に EC2 を試す。vLLM と Caddy (TLS) を、起動時の初期化で立てる。API キーは自動生成。`ENSURE_HOURS` で自動終了。
+  - `script/gpu-acquire.sh`: 米国 (`gpu-setup.sh node`) → APAC (`gpu-ec2-vllm.sh up`) の順。
+  - `script/gpu-iam.sh`: AI Agent 用の専用 IAM ユーザーと、DH の Secret `ai-agent-platform/aws-gpu-agent` を作る。
+- この節は、同じことを、AI Agent (ensure Job とチャットのツール) が行うための設計。
+
+### 7.2 確保の順序
+1. 米国: `GPU_TARGETS` の全候補 (g6e.12xlarge → g6e.24xlarge → p4d.24xlarge、各 AZ) を、1 周試す。
+2. 全部だめなら、**待たずに**、APAC のリージョンを順に試す (既定のリージョン: 東京 → 大阪 → ソウル → シンガポール → シドニー → ムンバイ。タイプは、米国と同じ順)。
+3. APAC もだめなら、`ENSURE_RETRY_MINUTES` 待って、1 から繰り返す (`ENSURE_MAX_ATTEMPTS` 回まで)。
+- 現在の既定は、米国だけで 20 分おき 6 回 (約 2 時間) 再試行する。APAC を足すと、2 時間待ってから切り替えることになり、遅い。そのため、「米国を 1 周してだめなら、APAC を 1 周」を 1 回の試行とし、その試行を `ENSURE_MAX_ATTEMPTS` 回まで繰り返す。
+- APAC を使わない設定 (`ENSURE_APAC=0`、既定は、Secret `aws-gpu-agent` があるときだけ有効) を用意する。
+
+### 7.3 接続先の受け渡し (核心)
+米国の確保は、固定の Service (`vllm-qwen4…:8000`) を使う。APAC の EC2 は、起動のたびに、接続先 (`https://<公開 IP>.sslip.io/v1`) とキーが変わる。Coding Agent は、いま、接続先を環境変数 `LLM_CODING_BASE_URL` で、起動時に 1 回だけ読む (`agent/common/llm.py` の `_endpoint`)。
+
+- ensure Job は、確保したら、Secret `ai-agent-platform/gpu-llm-remote` に書く: `base_url` / `model` / `api_key` / `region` / `instance_id` / `security_group` / `expires_at` / `owner=coding-ensure`。
+- `_endpoint("coding")` は、呼ぶたびに (60 秒のキャッシュ付きで)、次の順に決める。
+  1. 米国の Deployment が Ready なら、従来どおり `LLM_CODING_BASE_URL`。
+  2. そうでなく、`gpu-llm-remote` があり、期限内で、応答するなら (`_alive`)、その `base_url` / `api_key`。
+  3. どちらもだめなら、従来のフォールバック (Qwen3 が応答すれば Qwen3)。
+- Secret は、環境変数ではなく、API (または、マウントしたファイル) から読む。環境変数は、起動時に固定されるため。
+- `coding_using_fallback` と `coding_max_len` も、同じ決め方に合わせる (APAC のときの文脈長は、`LLM_CODING_MAX_LEN` と同じ 65536)。
+
+### 7.4 状態の表示
+- `coding_gpu.status()` の `ready` に、`location` (`us` または `apac`) を足す。APAC のときは、`region` / `instance_id` / `expires_at` も。
+- `gpu_status` (チャット) は、APAC のインスタンスも、「確保している GPU」として表示し、**自動停止の期限**を出す。
+- `gpu_extend` は、APAC のときは、`gpu-llm-remote` の `expires_at` を延ばすだけでは足りない (EC2 は、起動時に `shutdown -h +<時間>` を設定している)。APAC のインスタンスは、延長できない。必要なら、新しく確保し直す (承認文に、そう書く)。
+
+### 7.5 停止
+- 期限が来たら、`reap_expired` が、EC2 を終了し (`TerminateInstances`)、セキュリティグループを削除し、`gpu-llm-remote` を消す。対象は、タグ `Project=droneshop-gpu-llm` で、Secret に記録した `instance_id` のものだけ。
+- `gpu_down` も、同じ。米国の MachineSet と、APAC の EC2 の両方を対象にする (所有者が ensure のものだけ)。
+- 二重の安全策として、EC2 自身が、`ENSURE_HOURS` で終了する (`shutdown -h` と、終了時の動作 terminate)。Job や Secret が失われても、課金は残らない。
+- 終了に失敗したら、Console に通知する (課金が続くため。米国側と同じ扱い)。
+
+### 7.6 AWS の認証情報
+- 使うのは、`gpu-iam.sh` が作る専用の IAM ユーザーのキー (Secret `aws-gpu-agent`) だけ。**クラスターに保存されている AWS の認証情報 (`kube-system/aws-creds`) は、使わない。**
+- 権限は、APAC のリージョンだけ。起動と SG の作成のほかは、タグ付きのものだけを終了・削除できる。
+- キーを渡す先は、**ensure Job だけ** (CronJob のテンプレートから作る Job に、`secretKeyRef` (`optional: true`) で足す)。Orchestrator の Pod には、渡さない (チャットのプロンプトインジェクションで、AWS が操作されるのを防ぐ)。
+- ensure Job は、`gpu-llm-remote` を書くために、Secret の作成・更新・削除の権限が要る。名前を `gpu-llm-remote` に限定した Role を、`ai-agent-platform` に足す (ワイルドカードは使わない)。
+
+### 7.7 実装の方法
+- AWS の操作は、Python の `boto3` で書く (テストで、`botocore` をモックしやすい)。**Job のイメージに `boto3` があるかは、未確認** (依存の定義ファイルが見つからなかった)。無ければ、イメージに足す。ビルドと配布が要る。
+- `gpu-ec2-vllm.sh` の起動時の初期化 (user-data) は、同じ内容を、Python からも渡す。**2 か所に同じ内容が重複する**ので、user-data のテンプレートを、1 つのファイルに置き、シェルと Python の両方が読む形にする (どちらも、このリポジトリから読めるよう、`datamesh-ai-agent-platform` 側にも、同じファイルを置く)。
+
+### 7.8 安全性の規則 (4 章への追加)
+
+| 規則 | 内容 |
+|---|---|
+| 同時に 1 か所 | 米国の MachineSet と APAC の EC2 を、同時には、確保しない。どちらかがあれば、`gpu_up` は、何も作らない |
+| 台数 | APAC は、1 インスタンスまで |
+| 上限 | `ENSURE_MAX_HOURS` (既定 12) を超えない |
+| 外部 API | APAC の EC2 は、**自分の AWS アカウント内**で、自分の IAM で動くものであり、4 章の「外部 API への自動の切り替えをしない」の対象ではない。ただし、コードや仕様は、国外のリージョンに送られる。**承認文に、リージョンを書く** |
+| 承認文 | リージョン、インスタンスタイプ、期限、課金が始まること、米国で確保できなかったこと。取得できたタイプと単価は、実際の値を、表示する (推測の値は、書かない) |
+| 認証情報 | 7.6 のとおり。ensure Job だけ |
+
+### 7.9 テスト
+- 単体 (`tests/unit`): `boto3` をモックして、(1) 米国が全部だめなら、APAC に進む、(2) 米国で取れたら、APAC を試さない、(3) 容量不足 (`InsufficientInstanceCapacity`) は、次の AZ に進む、(4) 全部だめなら、失敗で終わり、何も残さない、(5) 期限切れで、タグ付きのものだけを終了する、(6) `_endpoint` が、Secret の有無と期限で、正しく切り替わる。
+- 実機: クラスターの再作成後に、短い期限 (`ENSURE_HOURS=1`) で、`g6e.12xlarge` を 1 台だけ起動して確認する (承認のあと)。モデルのダウンロード時間は、実測する (起動時の初期化は、実際の EC2 では、未確認)。
+
+### 7.10 未確定・要確認
+- Job のイメージの `boto3` の有無。
+- `sslip.io` (公開 IP を、そのままホスト名にする、外部の DNS サービス) に、TLS の証明書の発行 (Let's Encrypt、ポート 80 と 443) が依存している。自前のドメイン (Route 53 など) に替える案もある。
+- 起動の所要時間: モデル (約 60 GB) のダウンロードと、vLLM の起動に、数十分かかる。米国の「10〜40 分」より、長くなる可能性がある。EBS のスナップショットで、短くできる (未検討)。
+- 遅延: 米国のクラスターから、APAC を呼ぶと、片道 100〜150 ms 増える。ツール呼び出しの往復が多い Coding Agent では、効く。`CODING_MAX_TOOL_ITERATIONS` の見直しが、要るかもしれない。
+- IAM ユーザーのキーの更新 (ローテーション) の運用。
+- 実装の順序: (1) `_endpoint` の切り替え (Secret の読み取り) と単体テスト、(2) `boto3` での確保・終了と単体テスト、(3) ensure Job と reaper への組み込み、(4) `gpu_status` / `gpu_down` の対応、(5) 権限 (Role) と Job への Secret の追加、(6) 実機での確認。
