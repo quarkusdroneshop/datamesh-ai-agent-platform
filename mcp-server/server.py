@@ -11,6 +11,7 @@ search_tools.py) をそのまま呼び出す薄いラッパーのみを置く(To
 
 from typing import Literal
 
+from audit import AuditLog
 from mcp.server.fastmcp import FastMCP
 
 from tools.openmetadata.search_tools import (
@@ -64,4 +65,4 @@ def build_app():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(build_app(), host="0.0.0.0", port=8000)
+    uvicorn.run(AuditLog(build_app()), host="0.0.0.0", port=8000)
