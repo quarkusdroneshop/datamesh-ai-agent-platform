@@ -49,7 +49,7 @@ spec:
             - {name: LLM_MAX_LEN, value: "16384"}     # llama.cpp の -c に合わせる
             # 承認・登録・設定変更の API は、Keycloak (ai-agent レルム) の署名付きトークンと、ロール admin を必須にする。
             - {name: OIDC_ISSUER, value: "https://sso.apps.ocp.7pfxz.sandbox213.opentlc.com/realms/ai-agent"}
-            - {name: OIDC_ALLOWED_CLIENTS, value: chat-ui}
+            - {name: OIDC_ALLOWED_CLIENTS, value: "datamesh-console,chat-ui"}
             # code-writer: Developer Hub のウィザードが Coding Agent を動かすためのロール (rhdh-scaffolder に付ける)。
             # コードの書き込みと push / PR / 初期段階のマージだけを許し、admin の操作はできない (policy.py)。
             - {name: APPROVER_ROLES, value: "admin,code-writer"}
